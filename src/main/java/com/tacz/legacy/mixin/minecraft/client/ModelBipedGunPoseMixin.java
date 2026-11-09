@@ -27,6 +27,9 @@ public abstract class ModelBipedGunPoseMixin {
     public ModelRenderer bipedHead;
 
     @Shadow
+    public ModelRenderer bipedHeadwear;
+
+    @Shadow
     public ModelRenderer bipedBody;
 
     @Shadow
@@ -74,6 +77,6 @@ public abstract class ModelBipedGunPoseMixin {
         }
         InnerThirdPersonManager.setRotationAnglesHead(
                 (EntityLivingBase) entityIn, this.bipedRightArm, this.bipedLeftArm, this.bipedBody, this.bipedHead,
-                limbSwingAmount);
+                this.bipedHeadwear, limbSwingAmount);
     }
 }

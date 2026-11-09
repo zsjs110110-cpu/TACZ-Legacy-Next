@@ -44,7 +44,17 @@ public class RotationAdjustmentModifier extends AdjustmentModifier {
      * 空手 / 无 player_animator_3rd 的枪仍然沿用原版第三人称朝向。
      */
     public static void setEnabled(EntityPlayer player, boolean enabled) {
-        get(player).enabled = enabled;
+        setEnabled(player, enabled, "");
+    }
+
+    /** 带原因的版本：状态翻转时打印一行，方便定位是谁把修正关掉的。 */
+    public static void setEnabled(EntityPlayer player, boolean enabled, String reason) {
+        RotationAdjustmentModifier modifier = get(player);
+        if (modifier.enabled != enabled && Boolean.getBoolean("tacz.projDebug")) {
+            org.apache.logging.log4j.LogManager.getLogger("tacz").info(
+                    "[PlayerAnimator] rotation adjust {} -> {} ({})", modifier.enabled, enabled, reason);
+        }
+        modifier.enabled = enabled;
     }
 
     @Override

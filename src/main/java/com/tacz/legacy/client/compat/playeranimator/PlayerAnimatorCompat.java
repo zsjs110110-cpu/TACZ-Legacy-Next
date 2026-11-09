@@ -81,7 +81,7 @@ public class PlayerAnimatorCompat {
     public static void stopAllAnimation(EntityLivingBase livingEntity) {
         if (INSTALLED && livingEntity instanceof net.minecraft.client.entity.AbstractClientPlayer) {
             net.minecraft.client.entity.AbstractClientPlayer player = (net.minecraft.client.entity.AbstractClientPlayer) livingEntity;
-            RotationAdjustmentModifier.setEnabled(player, false);
+            RotationAdjustmentModifier.setEnabled(player, false, "stop-all");
             AnimationManager.stopAllAnimation(player);
         }
     }
@@ -89,7 +89,7 @@ public class PlayerAnimatorCompat {
     public static void stopAllAnimation(EntityLivingBase livingEntity, int fadeTime) {
         if (INSTALLED && livingEntity instanceof net.minecraft.client.entity.AbstractClientPlayer) {
             net.minecraft.client.entity.AbstractClientPlayer player = (net.minecraft.client.entity.AbstractClientPlayer) livingEntity;
-            RotationAdjustmentModifier.setEnabled(player, false);
+            RotationAdjustmentModifier.setEnabled(player, false, "stop-all-fade");
             AnimationManager.stopAllAnimation(player, fadeTime);
         }
     }
@@ -98,8 +98,23 @@ public class PlayerAnimatorCompat {
     public static void stopRotationAdjustment(EntityLivingBase livingEntity) {
         if (INSTALLED && livingEntity instanceof net.minecraft.client.entity.AbstractClientPlayer) {
             RotationAdjustmentModifier.setEnabled(
-                    (net.minecraft.client.entity.AbstractClientPlayer) livingEntity, false);
+                    (net.minecraft.client.entity.AbstractClientPlayer) livingEntity, false, "no-display");
         }
+    }
+
+    /**
+     * 持枪时让模型根跟随视线朝向（静态姿势路径也要，否则原版 renderYawOffset 的
+     * 滞后会把身体和手里的枪卡在旧朝向）。
+     *
+     * @return true 表示修正层可用（库在场），调用方可以据此改用「相对视线」的骨骼角度
+     */
+    public static boolean enableRotationAdjustment(EntityLivingBase livingEntity) {
+        if (INSTALLED && livingEntity instanceof net.minecraft.client.entity.AbstractClientPlayer) {
+            RotationAdjustmentModifier.setEnabled(
+                    (net.minecraft.client.entity.AbstractClientPlayer) livingEntity, true, "gun-hold");
+            return true;
+        }
+        return false;
     }
 
     public static void playAnimation(EntityLivingBase livingEntity, GunDisplayInstance display, float limbSwingAmount) {

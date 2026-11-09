@@ -38,10 +38,11 @@ public final class InnerThirdPersonManager {
      * @param leftArm  左手模型
      * @param body     躯干模型
      * @param head     头部模型
+     * @param headwear 头部外层模型（帽子层）
      */
     public static void setRotationAnglesHead(EntityLivingBase entityIn, ModelRenderer rightArm,
                                              ModelRenderer leftArm, ModelRenderer body, ModelRenderer head,
-                                             float limbSwingAmount) {
+                                             ModelRenderer headwear, float limbSwingAmount) {
         // 暂停时不算，否则标题界面的预览实体会一直重算（上游同款保护）
         // 1.12.2 的 Minecraft.isGamePaused 字段是 private，公开访问器是同名方法。
         Minecraft minecraft = Minecraft.getMinecraft();
@@ -69,6 +70,11 @@ public final class InnerThirdPersonManager {
             return;
         }
 
+        // 持枪时（无论有没有 player_animator clip）都把模型根转到视线方向。
+        // 原版 renderYawOffset 在站立转身时会滞后并被 ±75° 夹住，不补偿的话
+        // 身体和手里的枪都会卡在旧朝向（枪挂在身体根上，枪管也就跟着不转）。
+        boolean lookAligned = PlayerAnimatorCompat.enableRotationAdjustment(entityIn);
+
         // playerAnimator 在场且该枪声明了 player_animator_3rd：交给动画状态机，
         // 与静态姿势互斥（不依赖两个 TAIL mixin 的先后顺序）。
         if (PlayerAnimatorCompat.hasPlayerAnimator3rd(entityIn, display)) {
@@ -76,8 +82,11 @@ public final class InnerThirdPersonManager {
             return;
         }
 
-        // 没有 player_animator_3rd：走静态姿势，同时关掉动画层的朝向修正。
-        PlayerAnimatorCompat.stopRotationAdjustment(entityIn);
+        // 静态姿势的骨骼角度是按「原版身体朝向」写的；root 已经改成视线方向后，
+        // 骨骼上的相对偏航（原版 netHeadYaw）要清零，否则头/手臂会多转一份。
+        if (lookAligned) {
+            head.rotateAngleY = 0.0F;
+        }
 
         IThirdPersonAnimation animation = ThirdPersonManager.getAnimation(display.getThirdPersonAnimation());
         float aimingProgress = IGunOperator.fromLivingEntity(entityIn).getSynAimingProgress();
@@ -85,6 +94,16 @@ public final class InnerThirdPersonManager {
             animation.animateGunHold(entityIn, rightArm, leftArm, body, head);
         } else {
             animation.animateGunAim(entityIn, rightArm, leftArm, body, head, aimingProgress);
+        }
+
+        if (lookAligned) {
+            // ModelBiped 在 TAIL 注入之前就把 head 的旋转抄给了 headwear，这里补一次。
+            headwear.rotateAngleX = head.rotateAngleX;
+            headwear.rotateAngleY = head.rotateAngleY;
+            headwear.rotateAngleZ = head.rotateAngleZ;
+            headwear.rotationPointX = head.rotationPointX;
+            headwear.rotationPointY = head.rotationPointY;
+            headwear.rotationPointZ = head.rotationPointZ;
         }
     }
 
