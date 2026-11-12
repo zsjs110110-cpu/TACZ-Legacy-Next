@@ -20,9 +20,9 @@
 
 ## 下载与安装
 
-最新构建：**[Release v0.1.2](https://github.com/zsjs110110-cpu/TACZ-Legacy-Next/releases/tag/v0.1.2)**（52.8 MB，从 Release 附件下载）
+最新构建：**[Release v0.1.3](https://github.com/zsjs110110-cpu/TACZ-Legacy-Next/releases/tag/v0.1.3)**（52.8 MB，52,846,315 字节，从 Release 附件下载）
 
-SHA256 `5958A636264B9B9C16B56D9EBDDA536977827D4A49308AD911C8DA802E45741A`
+SHA256 `7A0A68E4AFA4E9DF6688630739C43311D9E0B56DC9ECD4B90D76A79D072DF530`
 
 > 构建产物不放进 Git 仓库，避免每个克隆都多下 50 MB；源码与文档在仓库里，jar 走 Release 附件。
 
@@ -30,7 +30,7 @@ SHA256 `5958A636264B9B9C16B56D9EBDDA536977827D4A49308AD911C8DA802E45741A`
 
 1. 装 Forge **14.23.5.2859**（Minecraft 1.12.2）
 2. `mods/` 里放三样：
-   - `TACZ-Legacy-0.1.2.jar`
+   - `TACZ-Legacy-0.1.3.jar`
    - [MixinBooter](https://www.curseforge.com/minecraft/mc-mods/mixinbooter) 11.x
    - Forgelin-Continuous（1.12.2 的 Kotlin 运行时）
 3. 启动游戏。枪包放到 `.minecraft/tacz/<包名>/`，**目录或 zip 都可以**，
@@ -38,6 +38,9 @@ SHA256 `5958A636264B9B9C16B56D9EBDDA536977827D4A49308AD911C8DA802E45741A`
 4. 可选增强（不装也能玩）：JEI 4.x / HEI（制作台配方查询分类）、
    CraftTweaker 4 + MTLib（`mods.tacz.GunSmithing` 脚本改配方）、GroovyScript 1.5+（直接调公开 API）。
    三者互不依赖，装哪个生效哪个；用法见 [`docs/SCRIPTING-COMPAT.md`](docs/SCRIPTING-COMPAT.md)。
+5. 可选安装 [Player Animator 1.12.2](https://github.com/zsjs110110-cpu/playeranimator-1.12.2/releases/tag/v1.0.2-rc1-1.12.2)：
+   为声明了 `player_animator_3rd` 的枪启用第三人称骨骼动画；v0.1.3 的持枪身体跟随视角修正也依赖此库。
+   未安装时仍可使用静态持枪姿势。
 
 **专用服**
 
@@ -284,6 +287,10 @@ TACZ                        1.20.1 · com.tacz.guns      ← 枪包格式的定�
 
 ## 五、已知限制
 
+**v0.1.3 已知问题（暂挂）**
+
+- 第三人称枪的静止朝向仍可能偏侧约 90°，枪管不沿视线方向。身体跟随视角的修正不等于修复了这个持枪摆放问题；后者仍待单独处理。
+
 **平台做不到的**
 
 1. **KubeJS 脚本** —— 上游是 JS、本项目的脚本层是 Lua，引擎不互通。
@@ -319,11 +326,12 @@ TACZ                        1.20.1 · com.tacz.guns      ← 枪包格式的定�
 
 ## 六、文档
 
-本仓库只保留**代码**与**两份说明**：
+本仓库保留**代码**与以下说明：
 
 - `README.md`（本文）—— 项目定位、构建、安装、已知限制
 - [`docs/UPSTREAM-DIFF.md`](docs/UPSTREAM-DIFF.md) —— 与上游 1.20.1 的差异记录：
   哪些已对齐、哪些是平台约束、哪些明确不做，按系统逐项对照
+- [`docs/SCRIPTING-COMPAT.md`](docs/SCRIPTING-COMPAT.md) —— CraftTweaker / GroovyScript / JEI 兼容用法、验证状态与复现说明
 
 开发过程中的调研记录、审计记录与逐条修复日志**不随仓库发布**。
 需要确认某个具体行为时，以**代码**为准。
