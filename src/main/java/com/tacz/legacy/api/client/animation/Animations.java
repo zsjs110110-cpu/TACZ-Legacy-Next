@@ -176,6 +176,24 @@ public class Animations {
                 }
                 animation.setSoundChannel(soundChannel);
             }
+            // CL06：将 particle_effects 关键帧数据转移到 ObjectAnimation 中
+            ParticleEffectKeyframes particleEffectKeyframes = bedrockAnimation.getParticleEffects();
+            if (particleEffectKeyframes != null) {
+                ObjectAnimationParticleChannel particleChannel = new ObjectAnimationParticleChannel();
+                particleChannel.content = new AnimationParticleChannelContent();
+                int particleKeyframeNum = particleEffectKeyframes.getKeyframes().size();
+                particleChannel.content.keyframeTimeS = new double[particleKeyframeNum];
+                particleChannel.content.keyframeEffect = new String[particleKeyframeNum];
+                particleChannel.content.keyframeLocator = new String[particleKeyframeNum];
+                int j = 0;
+                for (Map.Entry<Double, ParticleEffectData> entry : particleEffectKeyframes.getKeyframes().double2ObjectEntrySet()) {
+                    particleChannel.content.keyframeTimeS[j] = entry.getKey();
+                    particleChannel.content.keyframeEffect[j] = entry.getValue().getEffect();
+                    particleChannel.content.keyframeLocator[j] = entry.getValue().getLocator();
+                    j++;
+                }
+                animation.setParticleChannel(particleChannel);
+            }
             result.add(animation);
         }
         return result;

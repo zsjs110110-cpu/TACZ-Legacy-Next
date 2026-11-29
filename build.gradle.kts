@@ -61,7 +61,7 @@ val coremod_plugin_class_name: String by project
 
 version = mod_version
 
-// jar 파일 이름을 폴더 이름이 아닌 설정값(TACZ-Legacy)으로 고정
+// Set the archive name independently of the checkout directory.
 base {
     archivesName.set(archives_base_name)
 }
@@ -85,6 +85,11 @@ kotlin {
 // 不再排除 client/compat/playeranimator；该包在库缺席时全部入口短路。
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
+}
+
+tasks.named<KotlinCompile>("compileKotlin") {
+    // Keep existing internal JVM names stable across the archive and display name change.
+    compilerOptions.moduleName.set("TACZ-Legacy")
 }
 
 tasks.named<JavaCompile>("compileJava") {
@@ -252,14 +257,16 @@ if (use_access_transformer.toBoolean()) {
 
 @Suppress("UnstableApiUsage")
 tasks.withType<ProcessResources> {
-    // This will ensure that this task is redone when the versions change
+    // Rebuild the metadata when the published name or either version changes.
     inputs.property("version", mod_version)
+    inputs.property("mod_name", mod_name)
     inputs.property("mcversion", minecraft.mcVersion.get())
 
     // Replace various properties in mcmod.info and pack.mcmeta if applicable
     filesMatching(arrayListOf("mcmod.info", "pack.mcmeta")) {
         expand(
             "version" to mod_version,
+            "mod_name" to mod_name,
             // Property 객체를 그대로 넘기면 "extension 'minecraft' property 'mcVersion'" 문자열이 들어간다
             "mcversion" to minecraft.mcVersion.get()
         )

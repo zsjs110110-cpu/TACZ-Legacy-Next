@@ -18,24 +18,30 @@ import com.tacz.legacy.client.resource.gltf.GltfAnimationData
 import com.tacz.legacy.client.resource.gltf.GltfAnimationParser
 import com.tacz.legacy.client.resource.pojo.animation.bedrock.AnimationKeyframes
 import com.tacz.legacy.client.resource.pojo.animation.bedrock.BedrockAnimationFile
+import com.tacz.legacy.client.resource.pojo.animation.bedrock.ParticleEffectKeyframes
 import com.tacz.legacy.client.resource.pojo.animation.bedrock.SoundEffectKeyframes
 import com.tacz.legacy.client.resource.pojo.display.ammo.AmmoDisplay
 import com.tacz.legacy.client.resource.pojo.display.attachment.AttachmentDisplay
 import com.tacz.legacy.client.resource.pojo.display.block.BlockDisplay
+import com.tacz.legacy.client.resource.pojo.display.gun.AdsFov
+import com.tacz.legacy.client.resource.pojo.display.gun.AdsPath
 import com.tacz.legacy.client.resource.pojo.display.gun.DefaultAnimationType
 import com.tacz.legacy.client.resource.pojo.display.gun.GunDisplay
 import com.tacz.legacy.client.resource.pojo.model.BedrockModelPOJO
 import com.tacz.legacy.client.resource.pojo.model.BedrockVersion
 import com.tacz.legacy.client.resource.pojo.model.CubesItem
 import com.tacz.legacy.client.resource.serialize.AnimationKeyframesSerializer
+import com.tacz.legacy.client.resource.serialize.ParticleEffectKeyframesSerializer
 import com.tacz.legacy.client.resource.serialize.SoundEffectKeyframesSerializer
 import com.tacz.legacy.client.resource.serialize.Vector3fSerializer
+import com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport
 import com.tacz.legacy.common.resource.TACZDisplayDefinition
 import com.tacz.legacy.common.resource.TACZGunPackPresentation
 import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
 import com.tacz.legacy.common.resource.TACZLoadedPack
 import com.tacz.legacy.common.resource.TACZRuntimeSnapshot
 import net.minecraft.client.Minecraft
+import net.minecraft.item.ItemStack
 import net.minecraft.client.renderer.texture.DynamicTexture
 import net.minecraft.client.renderer.texture.TextureManager
 import net.minecraft.util.ResourceLocation
@@ -48,12 +54,16 @@ import org.luaj.vm2.lib.TableLib
 import org.luaj.vm2.lib.jse.*
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
 import java.io.StringReader
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
 
@@ -84,6 +94,7 @@ internal object TACZClientAssetManager {
     private val ANIMATION_GSON = GsonBuilder()
         .registerTypeAdapter(AnimationKeyframes::class.java, AnimationKeyframesSerializer())
         .registerTypeAdapter(SoundEffectKeyframes::class.java, SoundEffectKeyframesSerializer())
+        .registerTypeAdapter(ParticleEffectKeyframes::class.java, ParticleEffectKeyframesSerializer())
         .create()
 
     /** Parsed gun display data keyed by display ResourceLocation. */
@@ -149,8 +160,22 @@ internal object TACZClientAssetManager {
     /** Cached ClientAttachmentIndex objects, keyed by attachment ResourceLocation. */
     private val attachmentIndices = LinkedHashMap<ResourceLocation, ClientAttachmentIndex>()
 
+    /** RES-03：已解析的变体/适配器 display（AttachmentDisplay 同型），keyed by display id。 */
+    private val attachmentVariantDisplays = LinkedHashMap<ResourceLocation, AttachmentDisplay>()
+    private val slotAdapterDisplays = LinkedHashMap<ResourceLocation, AttachmentDisplay>()
+
+    /** RES-03：变体客户端索引，keyed by variant id。 */
+    private val attachmentVariantIndices = LinkedHashMap<ResourceLocation, com.tacz.legacy.client.resource.index.ClientAttachmentVariantIndex>()
+
+    /** RES-04：槽位适配器客户端索引，keyed by adapter id。 */
+    private val slotAdapterClientIndices = LinkedHashMap<ResourceLocation, com.tacz.legacy.client.resource.index.ClientSlotAdapterIndex>()
+
     /** Cached shell render assets keyed by ammo ResourceLocation. */
     private val ammoShellRenderAssets = LinkedHashMap<ResourceLocation, ShellRenderAsset?>()
+    private val LOGGED_SHELL_DEBUG = HashSet<ResourceLocation>()
+
+    /** CL11：枪级抛壳模型缓存，keyed by gun display ResourceLocation。 */
+    private val gunShellRenderAssets = LinkedHashMap<ResourceLocation, ShellRenderAsset>()
 
     fun getGunDisplay(id: ResourceLocation): GunDisplay? = gunDisplays[id]
     fun getAmmoDisplay(id: ResourceLocation): AmmoDisplay? = ammoDisplays[id]
@@ -166,10 +191,25 @@ internal object TACZClientAssetManager {
     fun getTextureLocation(id: ResourceLocation): ResourceLocation? = textures[id]
     fun getGuiSlotTextureLocation(id: ResourceLocation): ResourceLocation? = guiSlotTextures[id]
     fun getAnimationFile(id: ResourceLocation): BedrockAnimationFile? = animations[id]
+    fun getSharedModelIdleAnimation(display: GunDisplay): BedrockAnimationFile? {
+        val model = display.modelLocation ?: return null
+        val animation = gunDisplays.values.asSequence()
+            .filter { it.modelLocation == model }
+            .mapNotNull { it.animationLocation }
+            .distinct()
+            .singleOrNull() ?: return null
+        return animations[animation]
+    }
     fun getGltfAnimation(id: ResourceLocation): GltfAnimationData? = gltfAnimations[id]
     fun getScript(id: ResourceLocation): LuaTable? = scripts[id]
     fun getGunDisplayInstance(displayId: ResourceLocation): GunDisplayInstance? = gunDisplayInstances[displayId]
     fun getAttachmentIndex(attachmentId: ResourceLocation): ClientAttachmentIndex? = attachmentIndices[attachmentId]
+    fun getAttachmentVariantDisplay(id: ResourceLocation): AttachmentDisplay? = attachmentVariantDisplays[id]
+    fun getSlotAdapterDisplay(id: ResourceLocation): AttachmentDisplay? = slotAdapterDisplays[id]
+    fun getAttachmentVariantIndex(variantId: ResourceLocation): com.tacz.legacy.client.resource.index.ClientAttachmentVariantIndex? =
+        attachmentVariantIndices[variantId]
+    fun getSlotAdapterIndex(adapterId: ResourceLocation): com.tacz.legacy.client.resource.index.ClientSlotAdapterIndex? =
+        slotAdapterClientIndices[adapterId]
     fun getAmmoShellRenderAsset(ammoId: ResourceLocation): ShellRenderAsset? {
         if (ammoShellRenderAssets.containsKey(ammoId)) {
             return ammoShellRenderAssets[ammoId]
@@ -189,7 +229,6 @@ internal object TACZClientAssetManager {
         val models: Set<ResourceLocation>,
         val textures: Set<ResourceLocation>,
         val animations: Set<ResourceLocation>,
-        val scripts: Set<ResourceLocation>,
     )
 
     internal fun buildAssetLoadPlan(
@@ -201,7 +240,6 @@ internal object TACZClientAssetManager {
         val neededModels = LinkedHashSet<ResourceLocation>()
         val neededTextures = LinkedHashSet<ResourceLocation>()
         val neededAnimations = LinkedHashSet<ResourceLocation>()
-        val neededScripts = LinkedHashSet<ResourceLocation>()
 
         for (display in gunDisplays) {
             display.modelLocation?.let(neededModels::add)
@@ -219,8 +257,18 @@ internal object TACZClientAssetManager {
             display.hudTextureLocation?.let(neededTextures::add)
             display.hudEmptyTextureLocation?.let(neededTextures::add)
             display.muzzleFlash?.texture?.let(neededTextures::add)
-            val scriptLoc = display.stateMachineLocation ?: ResourceLocation("tacz", "default_state_machine")
-            neededScripts.add(scriptLoc)
+            // RENEW uses particle definitions rather than the legacy display texture.
+            // Register only supported built-in dependencies, using the same canonical key as rendering.
+            display.muzzleFlash?.takeIf { it.isRenew }?.let { muzzle ->
+                com.tacz.legacy.client.model.functional.RenewFlashAssets.textureFor(muzzle.firstPersonFlashId)?.let(neededTextures::add)
+                com.tacz.legacy.client.model.functional.RenewFlashAssets.textureFor(muzzle.thirdPersonFlashId)?.let(neededTextures::add)
+                com.tacz.legacy.client.particle.RenewSmokeParticle.textureFor(muzzle.firstPersonSmokeId)?.let(neededTextures::add)
+                com.tacz.legacy.client.particle.RenewSmokeParticle.textureFor(muzzle.thirdPersonSmokeId)?.let(neededTextures::add)
+            }
+            // CL11：枪级抛壳模型/贴图也要进加载计划，否则 getGunShellRenderAsset 取不到模型/贴图，
+            // 永远静默回退到弹药级壳（display 里配的 model/texture 形同虚设）。
+            display.shellEjection?.modelLocation?.let(neededModels::add)
+            display.shellEjection?.modelTexture?.let(neededTextures::add)
         }
 
         for (display in ammoDisplays) {
@@ -250,7 +298,6 @@ internal object TACZClientAssetManager {
             models = neededModels,
             textures = neededTextures,
             animations = neededAnimations,
-            scripts = neededScripts,
         )
     }
 
@@ -258,50 +305,76 @@ internal object TACZClientAssetManager {
      * Reload all client assets from the [snapshot].
      * Called after common-side pack loading completes, on the client thread.
      */
+    internal var recipeViewerRefresh: (() -> Unit)? = null
+
     fun reload(snapshot: TACZRuntimeSnapshot) {
         clear()
+        // RES-06：分阶段计时，先量化同步 eager 加载的真实耗时构成，再决定是否做异步重构。
+        val reloadStartNs = System.nanoTime()
+        var phaseStartNs = reloadStartNs
+        fun mark(label: String) {
+            val now = System.nanoTime()
+            TACZLegacy.logger.info(
+                MARKER, "[ResReload] {}: {} ms (total {} ms)",
+                label, (now - phaseStartNs) / 1_000_000, (now - reloadStartNs) / 1_000_000,
+            )
+            phaseStartNs = now
+        }
         // playerAnimator 兼容层：清空旧 clip，再随每个枪包重扫 player_animator 目录。
         com.tacz.legacy.client.compat.playeranimator.PlayerAnimatorCompat.clearAllAnimationCache()
         packSources.addAll(snapshot.packs.values.map { it.sourceFile })
-        parseGunDisplayDefinitions(snapshot.gunDisplays)
+        parseGunDisplayDefinitions(snapshot.gunDisplays, snapshot.adsPresets)
         parseAmmoDisplayDefinitions(snapshot.ammoDisplays)
         parseAttachmentDisplayDefinitions(snapshot.attachmentDisplays)
         parseBlockDisplayDefinitions(snapshot.blockDisplays)
+        parseAttachmentLikeDisplayDefinitions(snapshot.attachmentVariantDisplays, attachmentVariantDisplays, "attachment variant display")
+        parseAttachmentLikeDisplayDefinitions(snapshot.slotAdapterDisplays, slotAdapterDisplays, "slot adapter display")
+        mark("displays")
+        // RES-03：变体/适配器 display 的模型与贴图随附件 display 一起进加载计划（同 POJO 类型）
         val loadPlan = buildAssetLoadPlan(
             gunDisplays = gunDisplays.values,
             ammoDisplays = ammoDisplays.values,
-            attachmentDisplays = attachmentDisplays.values,
+            attachmentDisplays = attachmentDisplays.values + attachmentVariantDisplays.values + slotAdapterDisplays.values,
             blockDisplays = blockDisplays.values,
         )
 
-        // Load assets from each pack
+        mark("load-plan")
+        // Load every client script, including libraries referenced only by require().
+        pendingScriptSources.putAll(snapshot.clientScripts)
+        // The loaders keep the first resource they find. Read packs in reverse scan
+        // order so the winner matches the last-write order of the snapshot.
+        for (pack in snapshot.packs.values.toList().asReversed()) {
+            loadAssetsFromPack(pack.sourceFile, loadPlan.models, loadPlan.textures, loadPlan.animations)
+        }
         for (pack in snapshot.packs.values) {
-            loadAssetsFromPack(pack.sourceFile, loadPlan.models, loadPlan.textures, loadPlan.animations, loadPlan.scripts)
             com.tacz.legacy.client.compat.playeranimator.PlayerAnimatorCompat.reloadPackAssets(pack.sourceFile)
         }
-        loadAssetsFromClasspath(loadPlan.models, loadPlan.textures, loadPlan.animations, loadPlan.scripts)
-
-        // 上游 ScriptManager 加载的是 FileToIdConverter("scripts",".lua") 命中的**全部**脚本，
-        // 不区分"有没有被 display 引用"。移植层原先只按 neededScripts（display 引用到的）加载，
-        // 于是被 require 引用但没被 display 直接引用的"库脚本"根本不存在，
-        // 表现为 require 时 module not found（实测 daffas_arsenal 的 26 个 state_machine 全挂）。
-        for ((scriptId, source) in snapshot.dataScripts) {
-            pendingScriptSources.putIfAbsent(scriptId, source)
-        }
+        mark("pack-assets")
+        loadAssetsFromClasspath(loadPlan.models, loadPlan.textures, loadPlan.animations)
+        mark("classpath-assets")
 
         // Resolve scripts with dependency-aware retry (scripts use require() to reference each other)
         resolveAllScripts()
+        mark("scripts")
+        recipeViewerRefresh?.invoke()
 
         val audioReferenceSnapshot = LinkedHashMap<ResourceLocation, Set<TACZAudioReference>>()
         for ((soundId, references) in audioReferences) {
             audioReferenceSnapshot[soundId] = LinkedHashSet(references)
         }
         TACZAudioRuntime.reload(ArrayList(packSources), audioReferenceSnapshot)
+        mark("audio")
 
         // Only keep the vanilla resource-pack bridge alive when explicitly running legacy fallback.
         GunPackSoundResourcePack.synchronize(soundResources, TACZAudioRuntime.shouldUseLegacyMinecraftBridge())
 
         buildAttachmentIndices(snapshot)
+        buildAttachmentVariantIndices(snapshot)
+        buildSlotAdapterIndices(snapshot)
+        mark("indices")
+
+        // S4.2：资产重建产生全新 BedrockPart 树，旧 VBO 顶点缓存整体失效——统一释放 GPU 资源。
+        com.tacz.legacy.client.renderer.vbo.LegacyGunVboCache.invalidate()
 
         val totalDisplays = gunDisplays.size + ammoDisplays.size + attachmentDisplays.size + blockDisplays.size
         TACZLegacy.logger.info(MARKER,
@@ -311,6 +384,7 @@ internal object TACZClientAssetManager {
 
         // Build GunDisplayInstance for each gun display
         buildGunDisplayInstances()
+        mark("gun-displays")
     }
 
     private fun buildAttachmentIndices(snapshot: TACZRuntimeSnapshot) {
@@ -337,7 +411,11 @@ internal object TACZClientAssetManager {
                     gunDisplayInstances[displayId] = instance
                 }
             } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to build GunDisplayInstance for {}: {}", displayId, e.message)
+                // RES-07：实例构建失败=该枪无法渲染，属显示级失败；其它 display 继续构建。
+                TACZLegacy.logger.error(
+                    MARKER, "Failed to build GunDisplayInstance for {}: {}; this display is isolated, other displays unaffected.",
+                    displayId, e.message,
+                )
             }
         }
         TACZLegacy.logger.info(MARKER, "Built {} gun display instances", gunDisplayInstances.size)
@@ -359,6 +437,9 @@ internal object TACZClientAssetManager {
         models.clear()
         staticBlockModels.clear()
         textures.clear()
+        // RES-05：原始像素缓存与 GL 纹理分别释放——旧实现漏清 textureImages，
+        // 移除/改名资源后 BufferedImage 仍被强引用累积。
+        textureImages.clear()
         guiSlotTextures.clear()
         animations.clear()
         gltfAnimations.clear()
@@ -368,8 +449,13 @@ internal object TACZClientAssetManager {
         scripts.clear()
         pendingScriptSources.clear()
         attachmentIndices.clear()
+        attachmentVariantDisplays.clear()
+        slotAdapterDisplays.clear()
+        attachmentVariantIndices.clear()
+        slotAdapterClientIndices.clear()
         gunDisplayInstances.clear()
         ammoShellRenderAssets.clear()
+        gunShellRenderAssets.clear()
         TACZAudioRuntime.clear()
         // 曳光/弹药模型缓存在 RenderKineticBullet 里，键是枪包路径，换包后必须一起作废
         com.tacz.legacy.client.renderer.entity.RenderKineticBullet.resetCaches()
@@ -389,6 +475,58 @@ internal object TACZClientAssetManager {
         )
     }
 
+    /** CL11/API-07：按物品解析枪级抛壳资产（物品级 GunDisplayId 覆盖优先，Kotlin 侧访问 internal 快照，供 Java 渲染器调用）。 */
+    fun getGunShellRenderAssetForGun(gunId: ResourceLocation, gunStack: ItemStack?): ShellRenderAsset? {
+        val displayId = if (gunStack != null) {
+            LegacyRuntimeTooltipSupport.resolveGunDisplayId(gunStack)
+        } else {
+            val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+            TACZGunPackPresentation.resolveGunDisplayId(snapshot, gunId)
+        } ?: return null
+        logGunShellAssetDebug(displayId)
+        return getGunShellRenderAsset(displayId)
+    }
+
+    /** CL11：枪级抛壳模型优先（上游 ShellRender L57-66），缺省时回退弹药级壳模型。 */
+    fun getGunShellRenderAsset(displayId: ResourceLocation): ShellRenderAsset? {
+        gunShellRenderAssets[displayId]?.let { return it }
+        val display = gunDisplays[displayId] ?: return null
+        val shell = display.shellEjection ?: return null
+        val modelLocation = shell.modelLocation ?: return null
+        val textureLocation = shell.modelTexture?.let(::getTextureLocation) ?: return null
+        val modelData = models[modelLocation] ?: return null
+        val asset = ShellRenderAsset(
+            model = BedrockAmmoModel(modelData.pojo, modelData.version),
+            textureLocation = textureLocation,
+        )
+        gunShellRenderAssets[displayId] = asset
+        return asset
+    }
+
+    /** CL11 诊断：一次性输出枪级壳解析链的各环节（focusedSmoke 时启用）。 */
+    fun logGunShellAssetDebug(displayId: ResourceLocation) {
+        if (!System.getProperty("tacz.focusedSmoke", "false").toBoolean()) {
+            return
+        }
+        if (!LOGGED_SHELL_DEBUG.add(displayId)) {
+            return
+        }
+        val display = gunDisplays[displayId]
+        val shell = display?.shellEjection
+        val modelLocation = shell?.modelLocation
+        val textureLocation = shell?.modelTexture
+        org.apache.logging.log4j.LogManager.getLogger("tacz").info(
+            "[FocusedSmoke] SHELL_ASSET_DEBUG display={} displayFound={} shellFound={} model={} texture={} modelLoaded={} textureRegistered={}",
+            displayId,
+            display != null,
+            shell != null,
+            modelLocation,
+            textureLocation,
+            modelLocation != null && models.containsKey(modelLocation),
+            textureLocation != null && getTextureLocation(textureLocation) != null,
+        )
+    }
+
     private fun registerSoundReference(
         soundId: ResourceLocation?,
         sourceType: String,
@@ -403,7 +541,10 @@ internal object TACZClientAssetManager {
             .add(TACZAudioReference(sourceType = sourceType, ownerId = ownerId, key = key))
     }
 
-    private fun parseGunDisplayDefinitions(rawDisplays: Map<ResourceLocation, TACZDisplayDefinition>) {
+    private fun parseGunDisplayDefinitions(
+        rawDisplays: Map<ResourceLocation, TACZDisplayDefinition>,
+        rawAdsPresets: Map<ResourceLocation, TACZDisplayDefinition>,
+    ) {
         for ((id, def) in rawDisplays) {
             // 审计 B8：整份 display 丢弃会让"第三方一个字段写错 → 这把枪彻底不可见"，
             // 失败面比上游更大（offhand_show / hotbar_show / controllable / damage_style 这些
@@ -414,17 +555,38 @@ internal object TACZClientAssetManager {
                 TACZLegacy.logger.warn(MARKER, "Gun display {} is not fully parseable ({}); falling back to per-key parsing.", id, e.message)
                 parseGunDisplayKeyWise(id, def.raw)
             }
+            // CL02：ads_preset 引用合并（内联 ads_path/ads_fov 优先，preset 只补缺）。
+            applyAdsPreset(display, id, rawAdsPresets)
+            // RES-07：init 失败视为显示级失败（上游 DisplayManager 同名语义：丢弃该 display，
+            // 不让半初始化对象进入 runtime）。其它枪的 display 不受影响。
             try {
                 display.init()
             } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Gun display {} post-init failed ({}); registered with raw values.", id, e.message)
+                TACZLegacy.logger.error(
+                    MARKER, "Gun display {} post-init failed ({}); display dropped, other displays unaffected.",
+                    id, e.message,
+                )
+                continue
+            }
+            // RES-07：进入 runtime 前校验渲染必需字段；缺失则整份 display 隔离，
+            // 避免"能查到 display 但永远渲染不出来"的静默半初始化。
+            val missingFields = buildList {
+                if (display.getModelLocation() == null) add("model")
+                if (display.getModelTexture() == null) add("texture")
+            }
+            if (missingFields.isNotEmpty()) {
+                TACZLegacy.logger.error(
+                    MARKER, "Gun display {} is missing required field(s) {}; display dropped, other displays unaffected.",
+                    id, missingFields.joinToString(","),
+                )
+                continue
             }
             // 无论后续音效登记是否出错，display 本身必须先入表：否则这把枪彻底不可见
             gunDisplays[id] = display
             try {
-                display.sounds?.forEach { (soundKey, soundId) ->
-                    registerSoundReference(soundId, sourceType = "gun-display", ownerId = id, key = soundKey)
-                    registerSoundReference(soundId, sourceType = "server-sound", ownerId = id, key = soundKey)
+                display.sounds?.forEach { (soundKey, soundData) ->
+                    registerSoundReference(soundData.sound, sourceType = "gun-display", ownerId = id, key = soundKey)
+                    registerSoundReference(soundData.sound, sourceType = "server-sound", ownerId = id, key = soundKey)
                 }
                 // preload_sounds：上游在进入世界时预加载的音效键（sounds 映射的 key）。
                 // 1.12.2 的 OpenAL 后端在资产重载时会预解码 manifest 里的全部音效，
@@ -437,7 +599,7 @@ internal object TACZClientAssetManager {
                     } else {
                         null
                     }
-                    val soundId = display.sounds?.get(preloadKey) ?: directSoundId
+                    val soundId = display.sounds?.get(preloadKey)?.sound ?: directSoundId
                     if (soundId != null) {
                         registerSoundReference(soundId, sourceType = "gun-display-preload", ownerId = id, key = preloadKey)
                     }
@@ -445,6 +607,30 @@ internal object TACZClientAssetManager {
             } catch (e: Exception) {
                 TACZLegacy.logger.warn(MARKER, "Failed to parse gun display: {}", id, e)
             }
+        }
+    }
+
+    /**
+     * CL02：display 的 ads_preset 引用合并——preset JSON 结构 { "ads_path": {...}, "ads_fov": {...} }。
+     * 内联配置优先（applyPreset 只补 null 字段）；preset 缺失/坏 JSON 只记 warn 不失败。
+     */
+    private fun applyAdsPreset(
+        display: GunDisplay,
+        displayId: ResourceLocation,
+        rawAdsPresets: Map<ResourceLocation, TACZDisplayDefinition>,
+    ) {
+        val presetId = display.getAdsPreset() ?: return
+        val presetDef = rawAdsPresets[presetId]
+        if (presetDef == null) {
+            TACZLegacy.logger.warn(MARKER, "Gun display {} references ads preset {} but no such preset was scanned.", displayId, presetId)
+            return
+        }
+        try {
+            val presetPath = presetDef.raw.getAsJsonObject("ads_path")?.let { DISPLAY_GSON.fromJson(it, AdsPath::class.java) }
+            val presetFov = presetDef.raw.getAsJsonObject("ads_fov")?.let { DISPLAY_GSON.fromJson(it, AdsFov::class.java) }
+            display.applyPreset(presetPath, presetFov)
+        } catch (e: Exception) {
+            TACZLegacy.logger.warn(MARKER, "Gun display {} ads preset {} is malformed ({}); preset ignored.", displayId, presetId, e.message)
         }
     }
 
@@ -460,7 +646,10 @@ internal object TACZClientAssetManager {
             val key = field.getAnnotation(SerializedName::class.java)?.value ?: field.name
             val element = raw.get(key) ?: return@forEach
             try {
-                val parsed = DISPLAY_GSON.fromJson(element, field.genericType) ?: return@forEach
+                // 显式 <Any?>：否则 Kotlin 在 fromJson(JsonElement, Type) 调用点会把返回值
+                // 强转成意外的类型（实测 ClassCastException: ResourceLocation cannot be cast to Void），
+                // 导致逐字段回退静默丢弃所有字段。
+                val parsed = DISPLAY_GSON.fromJson<Any?>(element, field.genericType) ?: return@forEach
                 field.isAccessible = true
                 field.set(display, parsed)
             } catch (e: Exception) {
@@ -478,9 +667,11 @@ internal object TACZClientAssetManager {
             try {
                 val display = DISPLAY_GSON.fromJson(def.raw, AmmoDisplay::class.java)
                 display.init()
+                // RES-07 兼容性修正：弹药 display 允许只有 slot/GUI 信息而无 3D 模型
+                //（默认包 22wmr/300blk 等 7 个弹药即如此），不得把"无 model/texture"当致命错误。
                 ammoDisplays[id] = display
             } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to parse ammo display: {}", id, e)
+                TACZLegacy.logger.error(MARKER, "Failed to parse ammo display: {}; display dropped, other displays unaffected.", id, e)
             }
         }
     }
@@ -491,12 +682,72 @@ internal object TACZClientAssetManager {
                 val display = DISPLAY_GSON.fromJson(def.raw, AttachmentDisplay::class.java)
                 display.init()
                 attachmentDisplays[id] = display
-                display.sounds?.forEach { (soundKey, soundId) ->
-                    registerSoundReference(soundId, sourceType = "attachment-display", ownerId = id, key = soundKey)
+                display.sounds?.forEach { (soundKey, soundData) ->
+                    registerSoundReference(soundData.sound, sourceType = "attachment-display", ownerId = id, key = soundKey)
                 }
             } catch (e: Exception) {
                 TACZLegacy.logger.warn(MARKER, "Failed to parse attachment display: {}", id, e)
             }
+        }
+    }
+
+    /** RES-03/04：变体与适配器 display 共用 AttachmentDisplay POJO，按目标 map 落位。 */
+    private fun parseAttachmentLikeDisplayDefinitions(
+        rawDisplays: Map<ResourceLocation, TACZDisplayDefinition>,
+        target: LinkedHashMap<ResourceLocation, AttachmentDisplay>,
+        kind: String,
+    ) {
+        for ((id, def) in rawDisplays) {
+            try {
+                val display = DISPLAY_GSON.fromJson(def.raw, AttachmentDisplay::class.java)
+                display.init()
+                target[id] = display
+            } catch (e: Exception) {
+                TACZLegacy.logger.warn(MARKER, "Failed to parse {}: {}", kind, id, e)
+            }
+        }
+    }
+
+    /**
+     * RES-03：按 snapshot 的变体索引构建客户端变体索引。
+     * display 解析失败/模型缺失时该变体缺失（渲染端回退附件自身），不阻断其他变体。
+     */
+    private fun buildAttachmentVariantIndices(snapshot: com.tacz.legacy.common.resource.TACZRuntimeSnapshot) {
+        attachmentVariantIndices.clear()
+        for ((variantId, definition) in snapshot.attachmentVariantIndices) {
+            val display = attachmentVariantDisplays[definition.display] ?: continue
+            runCatching {
+                com.tacz.legacy.client.resource.index.ClientAttachmentVariantIndex.create(variantId, display, this)
+            }.onSuccess { index ->
+                if (index != null) {
+                    attachmentVariantIndices[variantId] = index
+                }
+            }.onFailure { failure ->
+                TACZLegacy.logger.warn(MARKER, "Failed to build attachment variant index {}: {}", variantId, failure)
+            }
+        }
+        if (attachmentVariantIndices.isNotEmpty()) {
+            TACZLegacy.logger.info(MARKER, "Attachment variant indices built: {}", attachmentVariantIndices.size)
+        }
+    }
+
+    /** RES-04：按 snapshot 的适配器索引构建客户端适配器索引（模型/贴图缺失 → 该条缺失）。 */
+    private fun buildSlotAdapterIndices(snapshot: com.tacz.legacy.common.resource.TACZRuntimeSnapshot) {
+        slotAdapterClientIndices.clear()
+        for ((adapterId, definition) in snapshot.slotAdapterIndices) {
+            val display = slotAdapterDisplays[definition.display] ?: continue
+            runCatching {
+                com.tacz.legacy.client.resource.index.ClientSlotAdapterIndex.create(adapterId, display, this)
+            }.onSuccess { index ->
+                if (index != null) {
+                    slotAdapterClientIndices[adapterId] = index
+                }
+            }.onFailure { failure ->
+                TACZLegacy.logger.warn(MARKER, "Failed to build slot adapter index {}: {}", adapterId, failure)
+            }
+        }
+        if (slotAdapterClientIndices.isNotEmpty()) {
+            TACZLegacy.logger.info(MARKER, "Slot adapter indices built: {}", slotAdapterClientIndices.size)
         }
     }
 
@@ -505,9 +756,21 @@ internal object TACZClientAssetManager {
             try {
                 val display = DISPLAY_GSON.fromJson(def.raw, BlockDisplay::class.java)
                 display.init()
+                // RES-07：方块 display 的模型/贴图同样是渲染必需字段。
+                val missing = buildList {
+                    if (display.getModelLocation() == null) add("model")
+                    if (display.getModelTexture() == null) add("texture")
+                }
+                if (missing.isNotEmpty()) {
+                    TACZLegacy.logger.error(
+                        MARKER, "Block display {} is missing required field(s) {}; display dropped, other displays unaffected.",
+                        id, missing.joinToString(","),
+                    )
+                    continue
+                }
                 blockDisplays[id] = display
             } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to parse block display: {}", id, e)
+                TACZLegacy.logger.error(MARKER, "Failed to parse block display: {}; display dropped, other displays unaffected.", id, e)
             }
         }
     }
@@ -517,14 +780,13 @@ internal object TACZClientAssetManager {
         neededModels: Set<ResourceLocation>,
         neededTextures: Set<ResourceLocation>,
         neededAnimations: Set<ResourceLocation>,
-        neededScripts: Set<ResourceLocation>,
     ) {
         if (!packFile.exists()) return
 
         if (packFile.isDirectory) {
-            loadFromDirectory(packFile, neededModels, neededTextures, neededAnimations, neededScripts)
+            loadFromDirectory(packFile, neededModels, neededTextures, neededAnimations)
         } else if (packFile.name.endsWith(".zip", ignoreCase = true)) {
-            loadFromZip(packFile, neededModels, neededTextures, neededAnimations, neededScripts)
+            loadFromZip(packFile, neededModels, neededTextures, neededAnimations)
         }
     }
 
@@ -532,7 +794,6 @@ internal object TACZClientAssetManager {
         neededModels: Set<ResourceLocation>,
         neededTextures: Set<ResourceLocation>,
         neededAnimations: Set<ResourceLocation>,
-        neededScripts: Set<ResourceLocation>,
     ) {
         for (modelLoc in neededModels) {
             if (models.containsKey(modelLoc)) continue
@@ -560,17 +821,191 @@ internal object TACZClientAssetManager {
                 }
             }
         }
-        for (scriptLoc in neededScripts) {
-            if (pendingScriptSources.containsKey(scriptLoc) || scripts.containsKey(scriptLoc)) continue
-            val resourcePath = "assets/${scriptLoc.namespace}/scripts/${scriptLoc.path}.lua"
-            openClasspathResource(resourcePath)?.bufferedReader(StandardCharsets.UTF_8)?.use { reader ->
-                pendingScriptSources[scriptLoc] = reader.readText()
-            }
-        }
     }
 
     private fun openClasspathResource(path: String): InputStream? =
         TACZClientAssetManager::class.java.classLoader.getResourceAsStream(path)
+
+    // ------ RES-06: parallel texture decode (CPU off-thread, GL upload on main) ------
+
+    private data class PreloadedTexture(
+        val image: BufferedImage,
+        val guiThumbnail: BufferedImage?,
+    )
+
+    /**
+     * RES-06：贴图解码（PNG + GUI 缩略图 + 透明像素外扩）是纯 CPU 工作，按 4 线程分块后台执行；
+     * `DynamicTexture` 注册/上传仍由主线程统一完成，避免跨线程 GL 调用。
+     */
+    private fun loadTexturesParallelFromZip(file: File, neededTextures: Set<ResourceLocation>) {
+        val pending = neededTextures.filter { !textures.containsKey(it) }
+        if (pending.isEmpty()) {
+            return
+        }
+        val results = ConcurrentHashMap<ResourceLocation, PreloadedTexture>()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4).coerceAtMost(pending.size)
+        val executor = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "tacz-texture-decode").apply { isDaemon = true }
+        }
+        val chunkSize = (pending.size + threads - 1) / threads
+        try {
+            val futures = pending.chunked(chunkSize).map { chunk ->
+                executor.submit {
+                    try {
+                        ZipFile(file).use { zip ->
+                            for (texLoc in chunk) {
+                                val entry = zip.getEntry("assets/${texLoc.namespace}/${texLoc.path}") ?: continue
+                                val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                                decodeTexture(texLoc, bytes)?.let { results[texLoc] = it }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        TACZLegacy.logger.warn(MARKER, "Failed to decode textures from {}", file.name, e)
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+        } finally {
+            executor.shutdown()
+            runCatching { executor.awaitTermination(10, TimeUnit.SECONDS) }
+        }
+        pending.forEach { texLoc -> results[texLoc]?.let { registerPreloadedTexture(texLoc, it) } }
+    }
+
+    private fun loadTexturesParallelFromDirectory(root: File, neededTextures: Set<ResourceLocation>) {
+        val pending = neededTextures.filter { !textures.containsKey(it) }
+        if (pending.isEmpty()) {
+            return
+        }
+        val results = ConcurrentHashMap<ResourceLocation, PreloadedTexture>()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4).coerceAtMost(pending.size)
+        val executor = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "tacz-texture-decode").apply { isDaemon = true }
+        }
+        val chunkSize = (pending.size + threads - 1) / threads
+        try {
+            val futures = pending.chunked(chunkSize).map { chunk ->
+                executor.submit {
+                    for (texLoc in chunk) {
+                        val path = root.toPath().resolve("assets/${texLoc.namespace}/${texLoc.path}")
+                        if (!Files.isRegularFile(path)) continue
+                        val bytes = runCatching { Files.readAllBytes(path) }.getOrNull() ?: continue
+                        decodeTexture(texLoc, bytes)?.let { results[texLoc] = it }
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+        } finally {
+            executor.shutdown()
+            runCatching { executor.awaitTermination(10, TimeUnit.SECONDS) }
+        }
+        pending.forEach { texLoc -> results[texLoc]?.let { registerPreloadedTexture(texLoc, it) } }
+    }
+
+    private fun decodeTexture(id: ResourceLocation, bytes: ByteArray): PreloadedTexture? {
+        val image = ImageIO.read(ByteArrayInputStream(bytes)) ?: run {
+            TACZLegacy.logger.warn(MARKER, "Failed to decode image: {}", id)
+            return null
+        }
+        val thumbnail = if (isAttachmentSlotTexture(id)) buildGuiSlotThumbnail(image) else null
+        return PreloadedTexture(image, thumbnail)
+    }
+
+    private fun registerPreloadedTexture(id: ResourceLocation, preloaded: PreloadedTexture) {
+        val textureManager: TextureManager = Minecraft.getMinecraft().textureManager
+        val dynamicTexture = DynamicTexture(preloaded.image)
+        textures[id] = textureManager.getDynamicTextureLocation("tacz_pack", dynamicTexture)
+        textureImages[id] = preloaded.image
+        if (preloaded.guiThumbnail != null) {
+            val guiTexture = DynamicTexture(preloaded.guiThumbnail)
+            guiSlotTextures[id] = textureManager.getDynamicTextureLocation("tacz_pack_gui_slot", guiTexture)
+        }
+    }
+
+    // ------ RES-06: parallel model parse (CPU off-thread) ------
+
+    /**
+     * RES-06：geo 模型 JSON 的读取 + GSON 解析是纯 CPU 工作，按 4 线程分块后台执行；
+     * 解析结果由主线程写回 `models`，不跨线程触碰模型/贴图状态。
+     */
+    private fun loadModelsParallelFromZip(file: File, neededModels: Set<ResourceLocation>) {
+        val pending = neededModels.filter { !models.containsKey(it) }
+        if (pending.isEmpty()) return
+        val results = ConcurrentHashMap<ResourceLocation, ModelData>()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4).coerceAtMost(pending.size)
+        val executor = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "tacz-model-parse").apply { isDaemon = true }
+        }
+        val chunkSize = (pending.size + threads - 1) / threads
+        try {
+            val futures = pending.chunked(chunkSize).map { chunk ->
+                executor.submit {
+                    try {
+                        ZipFile(file).use { zip ->
+                            for (modelLoc in chunk) {
+                                val entry = zip.getEntry("assets/${modelLoc.namespace}/geo_models/${modelLoc.path}.json") ?: continue
+                                val json = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+                                parseModel(modelLoc, json)?.let { results[modelLoc] = it }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        TACZLegacy.logger.warn(MARKER, "Failed to parse models from {}", file.name, e)
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+        } finally {
+            executor.shutdown()
+            runCatching { executor.awaitTermination(15, TimeUnit.SECONDS) }
+        }
+        pending.forEach { modelLoc -> results[modelLoc]?.let { models[modelLoc] = it } }
+    }
+
+    private fun loadModelsParallelFromDirectory(root: File, neededModels: Set<ResourceLocation>) {
+        val pending = neededModels.filter { !models.containsKey(it) }
+        if (pending.isEmpty()) return
+        val results = ConcurrentHashMap<ResourceLocation, ModelData>()
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4).coerceAtMost(pending.size)
+        val executor = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "tacz-model-parse").apply { isDaemon = true }
+        }
+        val chunkSize = (pending.size + threads - 1) / threads
+        try {
+            val futures = pending.chunked(chunkSize).map { chunk ->
+                executor.submit {
+                    for (modelLoc in chunk) {
+                        val path = root.toPath().resolve("assets/${modelLoc.namespace}/geo_models/${modelLoc.path}.json")
+                        if (!Files.isRegularFile(path)) continue
+                        val json = runCatching {
+                            Files.newBufferedReader(path, StandardCharsets.UTF_8).use { it.readText() }
+                        }.getOrNull() ?: continue
+                        parseModel(modelLoc, json)?.let { results[modelLoc] = it }
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+        } finally {
+            executor.shutdown()
+            runCatching { executor.awaitTermination(15, TimeUnit.SECONDS) }
+        }
+        pending.forEach { modelLoc -> results[modelLoc]?.let { models[modelLoc] = it } }
+    }
+
+    private fun parseModel(id: ResourceLocation, json: String): ModelData? {
+        return try {
+            val reader = JsonReader(StringReader(json))
+            reader.isLenient = true
+            val pojo = MODEL_GSON.fromJson<BedrockModelPOJO>(reader, BedrockModelPOJO::class.java)
+            val version = BedrockVersion.fromPojo(pojo) ?: run {
+                TACZLegacy.logger.warn(MARKER, "Unknown bedrock format version in model {}: {}", id, pojo.formatVersion)
+                return null
+            }
+            ModelData(pojo, version)
+        } catch (e: Exception) {
+            TACZLegacy.logger.warn(MARKER, "Failed to parse bedrock model {}", id, e)
+            null
+        }
+    }
 
     // ------ ZIP loading ------
 
@@ -579,34 +1014,12 @@ internal object TACZClientAssetManager {
         neededModels: Set<ResourceLocation>,
         neededTextures: Set<ResourceLocation>,
         neededAnimations: Set<ResourceLocation>,
-        neededScripts: Set<ResourceLocation>,
     ) {
+        // RES-06：贴图解码/模型解析在后台线程完成，主线程只做 DynamicTexture 注册。
+        loadTexturesParallelFromZip(file, neededTextures)
+        loadModelsParallelFromZip(file, neededModels)
         try {
             ZipFile(file).use { zip ->
-                for (modelLoc in neededModels) {
-                    if (models.containsKey(modelLoc)) continue
-                    val entryPath = "assets/${modelLoc.namespace}/geo_models/${modelLoc.path}.json"
-                    val entry = zip.getEntry(entryPath) ?: continue
-                    try {
-                        val json = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-                        loadModelFromJson(modelLoc, json)
-                    } catch (e: Exception) {
-                        TACZLegacy.logger.warn(MARKER, "Failed to load model {} from {}", modelLoc, file.name, e)
-                    }
-                }
-                for (texLoc in neededTextures) {
-                    if (textures.containsKey(texLoc)) continue
-                    // texLoc is already expanded: tacz:textures/gun/uv/ak47.png
-                    val entryPath = "assets/${texLoc.namespace}/${texLoc.path}"
-                    val entry = zip.getEntry(entryPath) ?: continue
-                    try {
-                        zip.getInputStream(entry).use { stream ->
-                            loadTextureFromStream(texLoc, stream)
-                        }
-                    } catch (e: Exception) {
-                        TACZLegacy.logger.warn(MARKER, "Failed to load texture {} from {}", texLoc, file.name, e)
-                    }
-                }
                 for (animLoc in neededAnimations) {
                     if (animations.containsKey(animLoc) || gltfAnimations.containsKey(animLoc)) continue
                     val bedrockPath = "assets/${animLoc.namespace}/animations/${animLoc.path}.animation.json"
@@ -631,17 +1044,6 @@ internal object TACZClientAssetManager {
                         TACZLegacy.logger.warn(MARKER, "Failed to load animation {} from {}", animLoc, file.name, e)
                     }
                 }
-                for (scriptLoc in neededScripts) {
-                    if (pendingScriptSources.containsKey(scriptLoc) || scripts.containsKey(scriptLoc)) continue
-                    val entryPath = "assets/${scriptLoc.namespace}/scripts/${scriptLoc.path}.lua"
-                    val entry = zip.getEntry(entryPath) ?: continue
-                    try {
-                        val source = zip.getInputStream(entry).bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-                        pendingScriptSources[scriptLoc] = source
-                    } catch (e: Exception) {
-                        TACZLegacy.logger.warn(MARKER, "Failed to read script {} from {}", scriptLoc, file.name, e)
-                    }
-                }
             }
         } catch (e: Exception) {
             TACZLegacy.logger.warn(MARKER, "Failed to open pack zip: {}", file.name, e)
@@ -655,31 +1057,10 @@ internal object TACZClientAssetManager {
         neededModels: Set<ResourceLocation>,
         neededTextures: Set<ResourceLocation>,
         neededAnimations: Set<ResourceLocation>,
-        neededScripts: Set<ResourceLocation>,
     ) {
-        for (modelLoc in neededModels) {
-            if (models.containsKey(modelLoc)) continue
-            val filePath = root.toPath().resolve("assets/${modelLoc.namespace}/geo_models/${modelLoc.path}.json")
-            if (!Files.isRegularFile(filePath)) continue
-            try {
-                val json = Files.newBufferedReader(filePath, StandardCharsets.UTF_8).use { it.readText() }
-                loadModelFromJson(modelLoc, json)
-            } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to load model {} from dir {}", modelLoc, root.name, e)
-            }
-        }
-        for (texLoc in neededTextures) {
-            if (textures.containsKey(texLoc)) continue
-            val filePath = root.toPath().resolve("assets/${texLoc.namespace}/${texLoc.path}")
-            if (!Files.isRegularFile(filePath)) continue
-            try {
-                Files.newInputStream(filePath).use { stream ->
-                    loadTextureFromStream(texLoc, stream)
-                }
-            } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to load texture {} from dir {}", texLoc, root.name, e)
-            }
-        }
+        // RES-06：贴图解码/模型解析在后台线程完成，主线程只做 DynamicTexture 注册。
+        loadTexturesParallelFromDirectory(root, neededTextures)
+        loadModelsParallelFromDirectory(root, neededModels)
         for (animLoc in neededAnimations) {
             if (animations.containsKey(animLoc) || gltfAnimations.containsKey(animLoc)) continue
             val bedrockPath = root.toPath().resolve("assets/${animLoc.namespace}/animations/${animLoc.path}.animation.json")
@@ -700,17 +1081,6 @@ internal object TACZClientAssetManager {
                 }
             } catch (e: Exception) {
                 TACZLegacy.logger.warn(MARKER, "Failed to load animation {} from dir {}", animLoc, root.name, e)
-            }
-        }
-        for (scriptLoc in neededScripts) {
-            if (pendingScriptSources.containsKey(scriptLoc) || scripts.containsKey(scriptLoc)) continue
-            val filePath = root.toPath().resolve("assets/${scriptLoc.namespace}/scripts/${scriptLoc.path}.lua")
-            if (!Files.isRegularFile(filePath)) continue
-            try {
-                val source = Files.newBufferedReader(filePath, StandardCharsets.UTF_8).use { it.readText() }
-                pendingScriptSources[scriptLoc] = source
-            } catch (e: Exception) {
-                TACZLegacy.logger.warn(MARKER, "Failed to read script source {} from dir {}", scriptLoc, root.name, e)
             }
         }
     }
@@ -894,6 +1264,9 @@ internal object TACZClientAssetManager {
         // 建立沙盒：枪包脚本只能通过 require 引用其它枪包脚本，不允许读取/执行本地文件
         globals.set("dofile", LuaValue.NIL)
         globals.set("loadfile", LuaValue.NIL)
+        // S9 F01：require 搜索器截断为仅 preload——默认的文件/Java 类搜索器允许
+        // require("os")/("io")/("luajava") 恢复系统库，必须摘除（安全记录 2026-11-12 F01）。
+        com.tacz.legacy.common.resource.LuaSandbox.hardenRequireToPreload(globals)
         return globals
     }
 

@@ -18,10 +18,10 @@ public class ClientMessageSyncBaseTimestamp() : IMessage, IMessageHandler<Client
 
     override fun onMessage(message: ClientMessageSyncBaseTimestamp, ctx: MessageContext): IMessage? {
         val player: EntityPlayerMP = ctx.serverHandler.player
-        val receiveTimestamp = System.currentTimeMillis()
+        val receiveTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(player.serverWorld)
         player.serverWorld.addScheduledTask {
             val dataHolder = IGunOperator.fromLivingEntity(player).getDataHolder()
-            dataHolder.baseTimestamp = receiveTimestamp
+            dataHolder.rebaseTimestamp(receiveTimestamp)
             TACZLegacy.logger.debug("Sync server baseTimestamp: {}", receiveTimestamp)
         }
         return null

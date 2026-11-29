@@ -44,9 +44,6 @@ public final class BeamRenderer {
     private static final float VIEW_OFFSET_SCALE = 0.99975586F;
     private static final float DEPTH_BIAS_FACTOR = -1.0F;
     private static final float DEPTH_BIAS_UNITS = -10.0F;
-    private static final float MIN_HANDHELD_RENDER_WIDTH = 0.03F;
-    private static final float HANDHELD_CORE_LINE_WIDTH = 3.5F;
-    private static final int HANDHELD_CORE_LINE_END_ALPHA = 192;
     private static final FloatBuffer MODEL_VIEW_BUFFER = BufferUtils.createFloatBuffer(16);
     private static final FloatBuffer PROJECTION_BUFFER = BufferUtils.createFloatBuffer(16);
     private static final IntBuffer VIEWPORT_BUFFER = BufferUtils.createIntBuffer(16);
@@ -116,7 +113,9 @@ public final class BeamRenderer {
         LaserConfig laserConfig = getLaserConfig(stack);
         float length = context.isFirstPerson() ? laserConfig.getLength() : laserConfig.getLengthThird();
         float width = context.isFirstPerson() ? laserConfig.getWidth() : laserConfig.getWidthThird();
-        float renderWidth = getRenderableWidth(context, width);
+        // CL15：不再对第一人称/第三人称强制最小宽度（旧实现把 .008 放大到 .03，宽 0 仍可见）；
+        // 宽度直接取配置，<=0 视为禁用。
+        float renderWidth = width;
         if (length <= 0.0f || renderWidth <= 0.0f) {
             return;
         }
@@ -130,6 +129,11 @@ public final class BeamRenderer {
         int previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         float previousBrightnessX = OpenGlHelper.lastBrightnessX;
         float previousBrightnessY = OpenGlHelper.lastBrightnessY;
+        // 上游激光 RenderType（POSITION_COLOR_TEX_LIGHTMAP + 加色混合）没有任何 alphaTest 状态，
+        // 1.12 的 alpha test 是从物品渲染上下文继承的；开启时低 alpha 片元会被裁掉。
+        // 按上游语义在光束绘制期间关闭，出口按原值恢复。
+        boolean previousAlphaTest = GL11.glGetBoolean(GL11.GL_ALPHA_TEST);
+        int previousShadeModel = GL11.glGetInteger(GL11.GL_SHADE_MODEL);
 
         GlStateManager.pushMatrix();
         try {
@@ -148,6 +152,11 @@ public final class BeamRenderer {
             minecraft.getTextureManager().bindTexture(LASER_BEAM_TEXTURE);
             GlStateManager.disableLighting();
             GlStateManager.disableCull();
+            GlStateManager.disableAlpha();
+            // CL15：渐变依赖逐顶点 alpha 插值。若调用方把 GL_SHADE_MODEL 留成 GL_FLAT，
+            // 整个四边形只会取最后一个顶点的 alpha（渐变末端 0）→ 光束整段不可见。
+            // 上游 RenderType 不指定着色模型（默认 GL_SMOOTH），这里显式恢复并原值还原。
+            GL11.glShadeModel(GL11.GL_SMOOTH);
             GlStateManager.enableBlend();
             GlStateManager.tryBlendFuncSeparate(
                     GlStateManager.SourceFactor.SRC_ALPHA,
@@ -162,7 +171,6 @@ public final class BeamRenderer {
             buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_COLOR);
             stringVertex(-length, renderWidth, buffer, red, green, blue, fadeOut);
             tessellator.draw();
-            renderVisibilityCoreLine(tessellator, context, length, red, green, blue, fadeOut);
 
             logFocusedSmokeBeamRender(stack, context, length, renderWidth, color, fadeOut, path);
             logFocusedSmokeBeamScreenProjection(stack, context, length, renderWidth, path);
@@ -179,42 +187,13 @@ public final class BeamRenderer {
             );
             GlStateManager.enableCull();
             GlStateManager.enableLighting();
+            GL11.glShadeModel(previousShadeModel);
+            if (previousAlphaTest) {
+                GlStateManager.enableAlpha();
+            } else {
+                GlStateManager.disableAlpha();
+            }
             GlStateManager.popMatrix();
-        }
-    }
-
-    private static float getRenderableWidth(RenderContext context, float configuredWidth) {
-        if (context.isFirstPerson() || context == RenderContext.THIRD_PERSON_RIGHT_HAND) {
-            return Math.max(configuredWidth, MIN_HANDHELD_RENDER_WIDTH);
-        }
-        return configuredWidth;
-    }
-
-    private static void renderVisibilityCoreLine(
-            Tessellator tessellator,
-            RenderContext context,
-            float length,
-            int red,
-            int green,
-            int blue,
-            boolean fadeOut
-    ) {
-        if (!(context.isFirstPerson() || context == RenderContext.THIRD_PERSON_RIGHT_HAND)) {
-            return;
-        }
-
-        float previousLineWidth = GL11.glGetFloat(GL11.GL_LINE_WIDTH);
-        GlStateManager.disableTexture2D();
-        GL11.glLineWidth(HANDHELD_CORE_LINE_WIDTH);
-        try {
-            BufferBuilder buffer = tessellator.getBuffer();
-            buffer.begin(GL11.GL_LINES, DefaultVertexFormats.POSITION_COLOR);
-            buffer.pos(0.0D, 0.0D, 0.0D).color(red, green, blue, 255).endVertex();
-            buffer.pos(0.0D, 0.0D, -length).color(red, green, blue, fadeOut ? HANDHELD_CORE_LINE_END_ALPHA : 255).endVertex();
-            tessellator.draw();
-        } finally {
-            GL11.glLineWidth(previousLineWidth);
-            GlStateManager.enableTexture2D();
         }
     }
 
@@ -246,8 +225,11 @@ public final class BeamRenderer {
     }
 
     private static void stringVertex(float z, float width, BufferBuilder buffer, int r, int g, int b, boolean fadeOut) {
+        stringVertexAlpha(z, width, buffer, r, g, b, fadeOut ? 0 : 255);
+    }
+
+    private static void stringVertexAlpha(float z, float width, BufferBuilder buffer, int r, int g, int b, int endAlpha) {
         float halfWidth = width / 2.0f;
-        int endAlpha = fadeOut ? 0 : 255;
 
         buffer.pos(-halfWidth, -halfWidth, 0).tex(0, 0).color(r, g, b, 255).endVertex();
         buffer.pos(-halfWidth, halfWidth, 0).tex(0, 1).color(r, g, b, 255).endVertex();

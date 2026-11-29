@@ -26,6 +26,7 @@ class ShooterDataHolderTest {
     fun `initial state has expected defaults`() {
         assertEquals(-1L, holder.shootTimestamp)
         assertEquals(-1L, holder.lastShootTimestamp)
+        assertEquals(0, holder.timedShotCount)
         assertEquals(-1L, holder.meleeTimestamp)
         assertEquals(-1, holder.meleePrepTickCount)
         assertEquals(-1L, holder.drawTimestamp)
@@ -44,6 +45,7 @@ class ShooterDataHolderTest {
     fun `initialData resets all combat state`() {
         holder.shootTimestamp = 100L
         holder.lastShootTimestamp = 50L
+        holder.timedShotCount = 3
         holder.isAiming = true
         holder.aimingProgress = 0.5f
         holder.reloadStateType = ReloadState.StateType.TACTICAL_RELOAD_FEEDING
@@ -54,6 +56,7 @@ class ShooterDataHolderTest {
 
         assertEquals(-1L, holder.shootTimestamp)
         assertEquals(-1L, holder.lastShootTimestamp)
+        assertEquals(0, holder.timedShotCount)
         assertFalse(holder.isAiming)
         assertEquals(0f, holder.aimingProgress, 0.001f)
         assertEquals(ReloadState.StateType.NOT_RELOADING, holder.reloadStateType)
@@ -85,7 +88,14 @@ class ShooterDataHolderTest {
 
         val notReloading = ReloadState()
         assertFalse(notReloading.isReloading())
-        assertEquals(ReloadState.NOT_RELOADING_COUNTDOWN, notReloading.getEffectiveCountDown())
+        assertEquals(ReloadState.NOT_RELOADING_COUNTDOWN, notReloading.getCountDown())
+        // API-02：即使底层计时值残留，NOT_RELOADING 的对外倒计时也必须是 -1。
+        notReloading.setCountDown(999L)
+        assertEquals(-1L, notReloading.getCountDown())
+        assertEquals(-1L, notReloading.getEffectiveCountDown())
+        // 非 NOT_RELOADING 状态返回原始剩余时长。
+        assertEquals(500L, empty.getCountDown())
+        assertEquals(200L, tactical.getCountDown())
     }
 
     @Test
@@ -107,5 +117,50 @@ class ShooterDataHolderTest {
         assertNotNull(FireMode.valueOf("SEMI"))
         assertNotNull(FireMode.valueOf("BURST"))
         assertNotNull(FireMode.valueOf("UNKNOWN"))
+    }
+
+    // 审计 §16（§15.4 根因）：握手重定 base 必须平移相对射击时间戳。
+
+    @Test
+    fun `rebase preserves absolute shot instant`() {
+        holder.baseTimestamp = 10_000L
+        holder.shootTimestamp = 5_000L
+        holder.lastShootTimestamp = 4_000L
+        holder.timedShotCount = 2
+
+        holder.rebaseTimestamp(20_000L)
+
+        assertEquals(20_000L, holder.baseTimestamp)
+        assertEquals(15_000L, holder.baseTimestamp + holder.shootTimestamp)
+        assertEquals(14_000L, holder.baseTimestamp + holder.lastShootTimestamp)
+    }
+
+    @Test
+    fun `rebase keeps unset sentinels`() {
+        holder.baseTimestamp = 10_000L
+        holder.shootTimestamp = -1L
+        holder.lastShootTimestamp = -1L
+
+        holder.rebaseTimestamp(20_000L)
+
+        assertEquals(-1L, holder.shootTimestamp)
+        assertEquals(-1L, holder.lastShootTimestamp)
+    }
+
+    @Test
+    fun `rebase keeps elapsed interval invariant`() {
+        holder.baseTimestamp = 10_000L
+        holder.shootTimestamp = 5_000L
+        holder.lastShootTimestamp = ShooterDataHolder.NO_TIMESTAMP
+        holder.timedShotCount = 1
+        // 同一绝对时刻换 epoch：now 不变，elapsed = now - base - shootTs 必须不变
+        val now = 17_000L
+        val elapsedBefore = (now - holder.baseTimestamp) - holder.shootTimestamp
+        assertEquals(2_000L, elapsedBefore)
+
+        holder.rebaseTimestamp(20_000L)
+
+        val elapsedAfter = (now - holder.baseTimestamp) - holder.shootTimestamp
+        assertEquals(elapsedBefore, elapsedAfter)
     }
 }

@@ -28,6 +28,13 @@ public class FaceUVsItem {
         return faces;
     }
 
+    /** 双面槽位四边形：世界展示上下文（FIXED）从背面看时由 north 面承接，避免背面剔除整面消失。 */
+    public static FaceUVsItem doubleSidedSlotFace() {
+        FaceUVsItem faces = singleSouthFace();
+        faces.north = FaceItem.single16X();
+        return faces;
+    }
+
     public FaceItem getFace(EnumFacing direction) {
         switch (direction) {
             case EAST:

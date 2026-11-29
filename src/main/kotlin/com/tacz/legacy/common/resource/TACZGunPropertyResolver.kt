@@ -115,6 +115,26 @@ internal object TACZGunPropertyResolver {
         return TACZAttachmentModifierRegistry.evalIgnite(modifiers, defaultIgnite)
     }
 
+    /**
+     * 解析当前枪的 recoil_push：枪本体数据为默认值，配件 modifier 命中时整份替换
+     * （对齐上游 RecoilPushModifier.eval —— 最后一个非空值生效）。
+     */
+    internal fun resolveRecoilPush(stack: ItemStack, iGun: IGun, gunData: GunCombatData): GunRecoilPushData? {
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val exclusiveMap = snapshot.guns[iGun.getGunId(stack)]?.data?.exclusiveAttachments ?: emptyMap()
+        var value = gunData.recoilPush
+        collectAttachmentIds(stack, iGun).forEach { attachmentId ->
+            val typed = attachmentDataFor(snapshot, attachmentId, exclusiveMap)
+                ?.modifiers
+                ?.get("recoil_push")
+                ?.getValue() as? GunRecoilPushData
+            if (typed != null) {
+                value = typed
+            }
+        }
+        return value
+    }
+
     internal fun resolveInaccuracy(
         shooter: EntityLivingBase,
         stack: ItemStack,
@@ -229,16 +249,44 @@ internal object TACZGunPropertyResolver {
 
     private fun resolveInaccuracyStateKey(shooter: EntityLivingBase): String {
         val operator = IGunOperator.fromLivingEntity(shooter)
-        if (operator.getSynAimingProgress() == 1.0f) {
+        val airborneHipFire = if (shooter.world.isRemote) {
+            com.tacz.legacy.common.config.SyncedConfigHolder.useHipFireInaccuracyWhileAirborne
+        } else {
+            com.tacz.legacy.common.config.LegacyConfigManager.server.useHipFireInaccuracyWhileAirborne
+        }
+        return inaccuracyStateKey(
+            airborne = !shooter.onGround && airborneHipFire,
+            moving = isMoving(shooter),
+            aiming = operator.getSynAimingProgress() == 1.0f,
+            crawling = operator.getDataHolder().isCrawling,
+            sneaking = shooter.isSneaking,
+        )
+    }
+
+    /**
+     * 纯状态选择（单测直接驱动）。对齐上游 InaccuracyType.getInaccuracyType：
+     * 空中腰射配置开启时先于瞄准判定，且不取 AIM 档；其余顺序 aim → lie → sneak → move → stand。
+     */
+    internal fun inaccuracyStateKey(
+        airborne: Boolean,
+        moving: Boolean,
+        aiming: Boolean,
+        crawling: Boolean,
+        sneaking: Boolean,
+    ): String {
+        if (airborne) {
+            return if (moving) INACCURACY_MOVE else INACCURACY_STAND
+        }
+        if (aiming) {
             return INACCURACY_AIM
         }
-        if (operator.getDataHolder().isCrawling) {
+        if (crawling) {
             return INACCURACY_LIE
         }
-        if (shooter.isSneaking) {
+        if (sneaking) {
             return INACCURACY_SNEAK
         }
-        if (isMoving(shooter)) {
+        if (moving) {
             return INACCURACY_MOVE
         }
         return INACCURACY_STAND
@@ -351,6 +399,7 @@ internal object TACZGunPropertyResolver {
                 RecoilKeyFrame(time = time, min = values[0], max = values[1])
             }
             .orEmpty()
+            .sortedBy { it.time }
         if (frames.isEmpty()) {
             return null
         }
@@ -493,16 +542,24 @@ internal object TACZGunPropertyResolver {
         val exclusiveMap = gunEntry.data.exclusiveAttachments
         val attachmentIds = collectAttachmentIds(stack, iGun)
         if (attachmentIds.isEmpty()) return null
-        return AttachmentModifierLists(
-            armorIgnore = collectNumericModifiers(snapshot, attachmentIds, "armor_ignore", exclusiveMap),
-            headShot = collectNumericModifiers(snapshot, attachmentIds, "head_shot", exclusiveMap),
-            pierce = collectNumericModifiers(snapshot, attachmentIds, "pierce", exclusiveMap),
-            knockback = collectNumericModifiers(snapshot, attachmentIds, "knockback", exclusiveMap),
-            // 兼容层 ③ C1-2/C1-5：damage 与 ammo_speed 一并收集，射击路径共用一次收集结果
-            damage = collectNumericModifiers(snapshot, attachmentIds, "damage", exclusiveMap),
-            ammoSpeed = collectNumericModifiers(snapshot, attachmentIds, "ammo_speed", exclusiveMap),
-            // 兼容层 ③ C2-ext：effective_range 影响距离衰减曲线第一段的有效射程
-            effectiveRange = collectNumericModifiers(snapshot, attachmentIds, "effective_range", exclusiveMap),
+        // B1/A01：可变列表供 AttachmentPropertyEvent 消费者直接增删（与返回值共享引用）
+        val armorIgnore = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "armor_ignore", exclusiveMap))
+        val headShot = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "head_shot", exclusiveMap))
+        val pierce = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "pierce", exclusiveMap))
+        val knockback = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "knockback", exclusiveMap))
+        // 兼容层 ③ C1-2/C1-5：damage 与 ammo_speed 一并收集，射击路径共用一次收集结果
+        val damage = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "damage", exclusiveMap))
+        val ammoSpeed = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "ammo_speed", exclusiveMap))
+        // 兼容层 ③ C2-ext：effective_range 影响距离衰减曲线第一段的有效射程
+        val effectiveRange = ArrayList(collectNumericModifiers(snapshot, attachmentIds, "effective_range", exclusiveMap))
+        val collected = AttachmentModifierLists(
+            armorIgnore = armorIgnore,
+            headShot = headShot,
+            pierce = pierce,
+            knockback = knockback,
+            damage = damage,
+            ammoSpeed = ammoSpeed,
+            effectiveRange = effectiveRange,
             // 兼容层 ③ C2-exp：explosion 布尔 OR + 三组 Modifier（配件可点亮爆炸）
             // C10：独占数据同样整份替换，故统一走 attachmentDataFor 的生效 data
             explosion = attachmentIds.mapNotNull { attachmentId ->
@@ -510,6 +567,21 @@ internal object TACZGunPropertyResolver {
                     ?.modifiers?.get("explosion")?.getValue() as? TACZExplosionModifierValue
             },
         )
+        // B1/A01：上游 AttachmentPropertyManager.postChangeEvent 等价——收集完成后广播，
+        // 其他模组可增删 modifier（本侧逐发射收集，等效于上游"每次缓存重建时"）。
+        net.minecraftforge.common.MinecraftForge.EVENT_BUS.post(
+            com.tacz.legacy.api.event.AttachmentPropertyEvent(
+                gunItem = stack,
+                armorIgnore = armorIgnore,
+                headShot = headShot,
+                pierce = pierce,
+                knockback = knockback,
+                damage = damage,
+                ammoSpeed = ammoSpeed,
+                effectiveRange = effectiveRange,
+            ),
+        )
+        return collected
     }
 }
 

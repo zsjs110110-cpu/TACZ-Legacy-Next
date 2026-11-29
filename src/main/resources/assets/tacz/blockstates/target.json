@@ -1,7 +1,20 @@
 {
   "variants": {
-    "normal": {
-      "model": "tacz:target"
-    }
+    "facing=north,half=lower,stand=true": { "model": "tacz:target" },
+    "facing=north,half=lower,stand=false": { "model": "tacz:target" },
+    "facing=north,half=upper,stand=true": { "model": "tacz:target" },
+    "facing=north,half=upper,stand=false": { "model": "tacz:target" },
+    "facing=south,half=lower,stand=true": { "model": "tacz:target" },
+    "facing=south,half=lower,stand=false": { "model": "tacz:target" },
+    "facing=south,half=upper,stand=true": { "model": "tacz:target" },
+    "facing=south,half=upper,stand=false": { "model": "tacz:target" },
+    "facing=west,half=lower,stand=true": { "model": "tacz:target" },
+    "facing=west,half=lower,stand=false": { "model": "tacz:target" },
+    "facing=west,half=upper,stand=true": { "model": "tacz:target" },
+    "facing=west,half=upper,stand=false": { "model": "tacz:target" },
+    "facing=east,half=lower,stand=true": { "model": "tacz:target" },
+    "facing=east,half=lower,stand=false": { "model": "tacz:target" },
+    "facing=east,half=upper,stand=true": { "model": "tacz:target" },
+    "facing=east,half=upper,stand=false": { "model": "tacz:target" }
   }
 }

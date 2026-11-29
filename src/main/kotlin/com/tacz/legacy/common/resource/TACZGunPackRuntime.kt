@@ -56,7 +56,15 @@ internal data class TACZPackInfo(
     val date: String = "1919-08-10",
     @SerializedName("url")
     val url: String? = null,
-)
+    @SerializedName("logo")
+    val logo: String? = null,
+) {
+    /** 与上游 PackInfo.getLogo 等价：相对路径按 namespace 前缀解析，非法返回 null。 */
+    fun logoResource(namespace: String): ResourceLocation? {
+        val text = logo?.takeIf { it.isNotBlank() } ?: return null
+        return runCatching { ResourceLocation(if (text.contains(':')) text else "$namespace:$text") }.getOrNull()
+    }
+}
 
 internal data class TACZGunIndexDefinition(
     @SerializedName("name")
@@ -90,6 +98,54 @@ internal data class TACZAttachmentIndexDefinition(
     val sort: Int = 0,
     @SerializedName("hidden")
     val hidden: Boolean = false,
+    @SerializedName("builtin_attachment")
+    val builtinAttachment: Boolean = false,
+)
+
+/**
+ * 配件变体索引定义（RES-03/DATA-10，上游 AttachmentVariantIndexPOJO）。
+ * index/attachment_variants 域：变体 = 同一附件的可选外观/配置形态。
+ */
+internal data class TACZAttachmentVariantIndexDefinition(
+    @SerializedName("name")
+    val name: String = "",
+    @SerializedName("tooltip")
+    val tooltip: String? = null,
+    @SerializedName("display")
+    val display: ResourceLocation? = null,
+    @SerializedName("data")
+    val data: ResourceLocation? = null,
+    /** 明确目标附件 id 列表 */
+    @SerializedName("targets")
+    val targets: List<ResourceLocation> = emptyList(),
+    /** 目标 tacz_tags 文件 id 列表（展开到标签内全部附件） */
+    @SerializedName("target_tags")
+    val targetTags: List<ResourceLocation> = emptyList(),
+    @SerializedName("sort")
+    val sort: Int = 0,
+)
+
+/**
+ * 槽位适配器索引定义（RES-04/DATA-10，上游 SlotAdapterIndexPOJO）。
+ * index/slot_adapters 域：独立增高座等"附件上的附件"挂载形态。
+ */
+internal data class TACZSlotAdapterIndexDefinition(
+    @SerializedName("name")
+    val name: String = "",
+    @SerializedName("tooltip")
+    val tooltip: String? = null,
+    @SerializedName("display")
+    val display: ResourceLocation? = null,
+    @SerializedName("data")
+    val data: ResourceLocation? = null,
+    /** 适配的附件槽位类型 */
+    @SerializedName("slot")
+    val slot: String = "",
+    /** 允许安装到该适配器上的附件 id（通配 * = 全部） */
+    @SerializedName("allowed_attachments")
+    val allowedAttachments: List<String> = emptyList(),
+    @SerializedName("sort")
+    val sort: Int = 0,
 )
 
 internal data class TACZAmmoIndexDefinition(
@@ -141,10 +197,12 @@ internal data class TACZRecipeFilterDefinition(
         if (trimmed.isEmpty()) {
             return false
         }
-        if (trimmed.startsWith("^") || trimmed.endsWith("$")) {
+        // DATA-08：对齐上游 LiteralFilter/RegexFilter——只有 "^" 开头才当正则（全串 matches），
+        // 其余按 ResourceLocation 字面量大小写敏感精确匹配。
+        if (trimmed.startsWith("^")) {
             return runCatching { Pattern.matches(trimmed, recipeId) }.getOrDefault(false)
         }
-        return trimmed.equals(recipeId, ignoreCase = true)
+        return trimmed == recipeId
     }
 }
 
@@ -214,7 +272,7 @@ internal data class TACZLootInjectionDefinition(
 /**
  * B5 遗留 / B4：`tacz_loot_injectors/<id>.json` 的归一化结果。
  *
- * [lootTables] 只包含**带命名空间**且能解析的表名；`pools` 为 null 表示字段缺失或不是数组。
+ * [lootTables] 只包含能解析的表名；`pools` 为 null 表示注入器在归一化阶段被拒绝。
  * [issues] 由调用方并入全局 issue 列表，B11 的单测可直接断言而不需要 Minecraft 世界。
  */
 internal data class TACZLootInjectionNormalization(
@@ -226,18 +284,28 @@ internal data class TACZLootInjectionNormalization(
 /**
  * B5 遗留 / B4：把 loot 注入文件归一化成「目标表 + pools + 诊断」。
  *
- * 语义对齐上游 `LootTableInjection` 并修掉移植层旧实现的两个偏差：
- * 1. `loot_tables` 与 `loot_table` 是 **else-if** 关系（前者优先），不再把两者合并；
- * 2. 表名必须带命名空间。旧实现用 `ResourceLocation("foo")` 会默认补 `minecraft:foo`，
- *    一条写错的注入会静默落到原版表上，所以这里明确记 issue 并跳过，绝不补命名空间。
- *
- * `loot_tables` 同时兼容字符串与数组（上游 codec 两种都接受）。
+ * `loot_tables` 数组优先于 `loot_table` 单值；省略命名空间时使用 `minecraft`。
+ * 1.12.2 无法在生成战利品时对整个注入器求值，非空外层条件会拒绝整个注入器。
  * 纯函数：只读入参，不访问 Minecraft 世界/注册表，便于单测。
  */
 internal fun normalizeLootInjection(
     id: ResourceLocation,
     jsonObject: JsonObject,
 ): TACZLootInjectionNormalization {
+    val conditions = jsonObject.get("conditions")
+    if (conditions != null && (!conditions.isJsonArray || conditions.asJsonArray.size() != 0)) {
+        val reason = if (conditions.isJsonArray) {
+            "non-empty top-level 'conditions' are unsupported on Forge 1.12.2"
+        } else {
+            "top-level 'conditions' must be a JSON array"
+        }
+        return TACZLootInjectionNormalization(
+            lootTables = emptyList(),
+            pools = null,
+            issues = listOf("Loot injection $id: $reason; skipped."),
+        )
+    }
+
     val issues = mutableListOf<String>()
     val poolsElement = jsonObject.get("pools")
     val pools = poolsElement?.takeIf { it.isJsonArray }?.asJsonArray
@@ -247,25 +315,25 @@ internal fun normalizeLootInjection(
         issues += "Loot injection $id: 'pools'=$poolsElement is not a JSON array; skipped."
     }
 
-    val tables = LinkedHashSet<ResourceLocation>()
+    // DATA-14：上游用 List.copyOf 保留重复项，这里也保留（同表重复注入 = pools 追加多次）。
+    val tables = ArrayList<ResourceLocation>()
     fun addTable(raw: String?, field: String) {
         if (raw.isNullOrBlank()) {
             issues += "Loot injection $id: '$field' contains a blank loot table id; ignored."
             return
         }
-        // 注意不能用 contains(':') 判断：":foo" 也含冒号，但 1.12 的 ResourceLocation
-        // 会把它解析成 minecraft:foo，正是要避免的静默兜底。
-        val namespace = raw.substringBefore(':', "")
+        // 1.20 ResourceLocation(String) 对省略命名空间的写法补 minecraft；":foo" 这类空命名空间仍非法。
+        val normalized = if (raw.contains(':')) raw else "minecraft:$raw"
+        val namespace = normalized.substringBefore(':', "")
         if (namespace.isBlank()) {
-            issues += "Loot injection $id: '$field' loot table '$raw' has no namespace; ignored " +
-                "(not defaulting to the default namespace)."
+            issues += "Loot injection $id: '$field' loot table '$raw' has an empty namespace; ignored."
             return
         }
-        if (raw.substringAfter(':', "").isBlank()) {
+        if (normalized.substringAfter(':', "").isBlank()) {
             issues += "Loot injection $id: '$field' has invalid loot table '$raw' (empty path); ignored."
             return
         }
-        val parsed = runCatching { ResourceLocation(raw) }.getOrNull()
+        val parsed = runCatching { ResourceLocation(normalized) }.getOrNull()
         if (parsed == null) {
             issues += "Loot injection $id: '$field' has invalid loot table '$raw'; ignored."
         } else {
@@ -277,8 +345,7 @@ internal fun normalizeLootInjection(
     val singleElement = jsonObject.get("loot_table")
     when {
         tablesElement != null && !tablesElement.isJsonNull -> when {
-            tablesElement.isJsonPrimitive && tablesElement.asJsonPrimitive.isString ->
-                addTable(tablesElement.asString, "loot_tables")
+            // DATA-14：对齐上游 GsonHelper.getAsJsonArray——loot_tables 必须是数组，单字符串不兼容。
             tablesElement.isJsonArray -> tablesElement.asJsonArray.forEachIndexed { index, element ->
                 if (element.isJsonPrimitive && element.asJsonPrimitive.isString) {
                     addTable(element.asString, "loot_tables[$index]")
@@ -286,7 +353,7 @@ internal fun normalizeLootInjection(
                     issues += "Loot injection $id: 'loot_tables[$index]'=$element is not a string; ignored."
                 }
             }
-            else -> issues += "Loot injection $id: 'loot_tables'=$tablesElement must be a string or array; ignored."
+            else -> issues += "Loot injection $id: 'loot_tables'=$tablesElement must be a JSON array; ignored."
         }
         // else-if：只要写了 loot_tables（哪怕内容非法），就完全忽略 loot_table
         singleElement != null && !singleElement.isJsonNull -> {
@@ -298,7 +365,7 @@ internal fun normalizeLootInjection(
         }
     }
     if (tables.isEmpty()) {
-        issues += "Loot injection $id must define a namespaced 'loot_table' or 'loot_tables'; skipped."
+        issues += "Loot injection $id must define 'loot_table' or 'loot_tables'; skipped."
     }
     return TACZLootInjectionNormalization(lootTables = tables.toList(), pools = pools, issues = issues.toList())
 }
@@ -325,6 +392,19 @@ internal data class TACZIgniteValue(
     val igniteBlock: Boolean = false,
 )
 
+/** API-03：silence 的 typed 形态（对齐上游 SilenceModifier.SilenceModifierValue）。 */
+internal data class TACZSilenceModifierValue(
+    val distance: Modifier = Modifier(),
+    val useSilenceSound: Boolean = false,
+)
+
+/** API-03：movement_speed 的 typed 形态（base/aim/reload 三档修正）。 */
+internal data class TACZMovementSpeedModifierValue(
+    val base: Float = 0f,
+    val aim: Float = 0f,
+    val reload: Float = 0f,
+)
+
 /**
  * 兼容层 ③ C2-exp：配件 `explosion` 的 typed 形态（对齐上游 ExplosionModifier.ExplosionModifierValue）。
  *
@@ -336,6 +416,7 @@ internal data class TACZExplosionModifierValue(
     val radius: Modifier = Modifier(),
     val damage: Modifier = Modifier(),
     val knockback: Boolean = false,
+    @SerializedName("destroy_block")
     val destroyBlock: Boolean = false,
     val delay: Modifier = Modifier(),
 )
@@ -389,8 +470,19 @@ internal data class TACZRuntimeSnapshot(
     val blockDisplays: Map<ResourceLocation, TACZDisplayDefinition>,
     val translations: Map<String, Map<String, String>>,
     val dataScripts: Map<ResourceLocation, String>,
+    val clientScripts: Map<ResourceLocation, String> = emptyMap(),
     /** 兼容层 ③ C13：枪包战利品注入（在 LootTableLoadEvent 里按目标表追加 pools）。 */
     val lootInjections: List<TACZLootInjectionDefinition> = emptyList(),
+    /** CL02：ADS 曲线预设（ads_presets 目录，display 的 ads_preset 引用目标）。 */
+    val adsPresets: Map<ResourceLocation, TACZDisplayDefinition> = emptyMap(),
+    /** RES-03/DATA-10：配件变体链（index/attachment_variants + data/attachment_variants + display/attachment_variants）。 */
+    val attachmentVariantIndices: Map<ResourceLocation, TACZAttachmentVariantIndexDefinition> = emptyMap(),
+    val attachmentVariantData: Map<ResourceLocation, com.google.gson.JsonObject> = emptyMap(),
+    val attachmentVariantDisplays: Map<ResourceLocation, TACZDisplayDefinition> = emptyMap(),
+    /** RES-04/DATA-10：槽位适配器链（消费端下轮接入，本轮先扫描+索引）。 */
+    val slotAdapterIndices: Map<ResourceLocation, TACZSlotAdapterIndexDefinition> = emptyMap(),
+    val slotAdapterData: Map<ResourceLocation, com.google.gson.JsonObject> = emptyMap(),
+    val slotAdapterDisplays: Map<ResourceLocation, TACZDisplayDefinition> = emptyMap(),
     val issues: List<String>,
 ) {
     private val gunIdsByItemType: Map<String, List<ResourceLocation>> by lazy {
@@ -423,6 +515,12 @@ internal data class TACZRuntimeSnapshot(
             translations = emptyMap(),
             dataScripts = emptyMap(),
             lootInjections = emptyList(),
+            attachmentVariantIndices = emptyMap(),
+            attachmentVariantData = emptyMap(),
+            attachmentVariantDisplays = emptyMap(),
+            slotAdapterIndices = emptyMap(),
+            slotAdapterData = emptyMap(),
+            slotAdapterDisplays = emptyMap(),
             issues = emptyList(),
         )
     }
@@ -589,17 +687,18 @@ internal object TACZGunPackScanner {
     private val GUN_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/guns/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
     private val AMMO_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/ammo/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
     private val ATTACHMENT_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/attachments/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    /** RES-03/DATA-10：配件变体与槽位适配器的 index/data/display 六域。 */
+    private val ATTACHMENT_VARIANT_INDEX_PATTERN: Pattern = Pattern.compile("^data/([a-z0-9_.-]+)/index/attachment_variants/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    private val ATTACHMENT_VARIANT_DATA_PATTERN: Pattern = Pattern.compile("^data/([a-z0-9_.-]+)/data/attachment_variants/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    private val SLOT_ADAPTER_INDEX_PATTERN: Pattern = Pattern.compile("^data/([a-z0-9_.-]+)/index/slot_adapters/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    private val SLOT_ADAPTER_DATA_PATTERN: Pattern = Pattern.compile("^data/([a-z0-9_.-]+)/data/slot_adapters/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    private val ATTACHMENT_VARIANT_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/attachment_variants/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    private val SLOT_ADAPTER_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/slot_adapters/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
     private val BLOCK_DISPLAY_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/display/blocks/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
+    /** CL02：ADS 曲线预设（上游 FileToIdConverter "ads_presets"）——display 的 ads_preset 引用目标。 */
+    private val ADS_PRESET_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/ads_presets/([\\w/.-]+)\\.json$", Pattern.CASE_INSENSITIVE)
     private val LANG_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/lang/([\\w-]+)\\.(json|lang)$", Pattern.CASE_INSENSITIVE)
     private val DATA_SCRIPT_PATTERN: Pattern = Pattern.compile("^data/([a-z0-9_.-]+)/scripts/([\\w/.-]+)\\.lua$", Pattern.CASE_INSENSITIVE)
-    /**
-     * 上游的脚本位置：`FileToIdConverter("scripts", ".lua")` 在 1.20.1 里读的是
-     * **`assets/<ns>/scripts/`**（`CommonAssetsManager:84`、`ClientAssetsManager:105`）。
-     *
-     * 移植层原先只认 `data/<ns>/scripts/`，导致**按上游规范放置脚本的枪包装不进脚本** ——
-     * 实测 `fatal_contract` 的 3 个、`daffas_arsenal` 的几十个 `*_state_machine.lua`
-     * 全部落在 `assets/` 下，于是 `require` 互相引用时全部解析失败。
-     */
     private val ASSET_SCRIPT_PATTERN: Pattern = Pattern.compile("^assets/([a-z0-9_.-]+)/scripts/([\\w/.-]+)\\.lua$", Pattern.CASE_INSENSITIVE)
     // 兼容层 ③ C13：1.20 枪包的战利品注入目录（上游 FileToIdConverter.json("tacz_loot_injectors")）
     private val LOOT_INJECTOR_PATTERN: Pattern =
@@ -625,9 +724,17 @@ internal object TACZGunPackScanner {
         val rawGunDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
         val rawAmmoDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
         val rawAttachmentDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
+        val rawAttachmentVariantIndices = LinkedHashMap<ResourceLocation, TACZAttachmentVariantIndexDefinition>()
+        val rawAttachmentVariantData = LinkedHashMap<ResourceLocation, com.google.gson.JsonObject>()
+        val rawAttachmentVariantDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
+        val rawSlotAdapterIndices = LinkedHashMap<ResourceLocation, TACZSlotAdapterIndexDefinition>()
+        val rawSlotAdapterData = LinkedHashMap<ResourceLocation, com.google.gson.JsonObject>()
+        val rawSlotAdapterDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
         val rawBlockDisplays = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
+        val rawAdsPresets = LinkedHashMap<ResourceLocation, TACZDisplayDefinition>()
         val rawTranslations = LinkedHashMap<String, LinkedHashMap<String, String>>()
         val rawDataScripts = LinkedHashMap<ResourceLocation, String>()
+        val rawClientScripts = LinkedHashMap<ResourceLocation, String>()
         val rawLootInjections = ArrayList<TACZLootInjectionDefinition>()
         val issues = mutableListOf<String>()
 
@@ -672,9 +779,17 @@ internal object TACZGunPackScanner {
                 rawGunDisplays = rawGunDisplays,
                 rawAmmoDisplays = rawAmmoDisplays,
                 rawAttachmentDisplays = rawAttachmentDisplays,
+                rawAttachmentVariantIndices = rawAttachmentVariantIndices,
+                rawAttachmentVariantData = rawAttachmentVariantData,
+                rawAttachmentVariantDisplays = rawAttachmentVariantDisplays,
+                rawSlotAdapterIndices = rawSlotAdapterIndices,
+                rawSlotAdapterData = rawSlotAdapterData,
+                rawSlotAdapterDisplays = rawSlotAdapterDisplays,
                 rawBlockDisplays = rawBlockDisplays,
+                rawAdsPresets = rawAdsPresets,
                 rawTranslations = rawTranslations,
                 rawDataScripts = rawDataScripts,
+                rawClientScripts = rawClientScripts,
                 rawLootInjections = rawLootInjections,
                 issues = issues,
             )
@@ -707,9 +822,17 @@ internal object TACZGunPackScanner {
                         rawGunDisplays = rawGunDisplays,
                         rawAmmoDisplays = rawAmmoDisplays,
                         rawAttachmentDisplays = rawAttachmentDisplays,
+                        rawAttachmentVariantIndices = rawAttachmentVariantIndices,
+                        rawAttachmentVariantData = rawAttachmentVariantData,
+                        rawAttachmentVariantDisplays = rawAttachmentVariantDisplays,
+                        rawSlotAdapterIndices = rawSlotAdapterIndices,
+                        rawSlotAdapterData = rawSlotAdapterData,
+                        rawSlotAdapterDisplays = rawSlotAdapterDisplays,
                         rawBlockDisplays = rawBlockDisplays,
+                        rawAdsPresets = rawAdsPresets,
                         rawTranslations = rawTranslations,
                         rawDataScripts = rawDataScripts,
+                        rawClientScripts = rawClientScripts,
                         rawLootInjections = rawLootInjections,
                         issues = issues,
                     )
@@ -754,6 +877,17 @@ internal object TACZGunPackScanner {
                         "'$FIRE_MODE_UNKNOWN' (upstream: fire mode is error)."
                     return@forEach
                 }
+                // DATA-02（对齐上游 JsonDataManager:58-64 拒坏数据）：运行期 GunCombatData.fromRawJson
+                // 的字段面（70+ 处 getAsJsonPrimitive().asFloat，类型错=ClassCastException、
+                // 非数字符串=NumberFormatException）在扫描期试构造一次——坏数据在加载期
+                // 整把枪拒绝，而不是 ShooterTickHandler 每 tick 持枪读取时抛异常崩服。
+                try {
+                    GunCombatData.fromRawJson(data.raw, data)
+                } catch (throwable: Throwable) {
+                    issues += "Gun index $id rejected: runtime combat data failed to parse " +
+                        "(${throwable.javaClass.simpleName}: ${throwable.message})."
+                    return@forEach
+                }
                 guns[id] = TACZLoadedGun(id = id, index = index.copy(sort = index.sort.coerceIn(0, 65536)), data = data)
             }
 
@@ -787,6 +921,46 @@ internal object TACZGunPackScanner {
                 blocks[id] = TACZLoadedBlock(id = id, index = index.copy(sort = index.sort.coerceIn(0, 65536)), data = data)
             }
 
+        // RES-03/DATA-10：变体索引装配——display/data 引用必须存在（对齐上游 checkIndex/checkData）。
+        val attachmentVariantIndices = LinkedHashMap<ResourceLocation, TACZAttachmentVariantIndexDefinition>()
+        rawAttachmentVariantIndices.entries
+            .sortedWith(compareBy<Map.Entry<ResourceLocation, TACZAttachmentVariantIndexDefinition>> { it.value.sort.coerceIn(0, 65536) }.thenBy { it.key.toString() })
+            .forEach { (id, index) ->
+                val displayId = index.display
+                if (displayId == null) {
+                    issues += "Attachment variant index $id is missing display."
+                    return@forEach
+                }
+                if (displayId !in rawAttachmentVariantDisplays) {
+                    issues += "Attachment variant index $id references missing display $displayId."
+                    return@forEach
+                }
+                val dataId = index.data
+                if (dataId == null || dataId !in rawAttachmentVariantData) {
+                    issues += "Attachment variant index $id references missing data ${dataId ?: "<null>"}."
+                    return@forEach
+                }
+                attachmentVariantIndices[id] = index.copy(sort = index.sort.coerceIn(0, 65536))
+            }
+
+        // RES-04/DATA-10：适配器索引装配（同型校验；消费端下轮接入）。
+        val slotAdapterIndices = LinkedHashMap<ResourceLocation, TACZSlotAdapterIndexDefinition>()
+        rawSlotAdapterIndices.entries
+            .sortedWith(compareBy<Map.Entry<ResourceLocation, TACZSlotAdapterIndexDefinition>> { it.value.sort.coerceIn(0, 65536) }.thenBy { it.key.toString() })
+            .forEach { (id, index) ->
+                val displayId = index.display
+                if (displayId == null || displayId !in rawSlotAdapterDisplays) {
+                    issues += "Slot adapter index $id references missing display ${displayId ?: "<null>"}."
+                    return@forEach
+                }
+                val dataId = index.data
+                if (dataId == null || dataId !in rawSlotAdapterData) {
+                    issues += "Slot adapter index $id references missing data ${dataId ?: "<null>"}."
+                    return@forEach
+                }
+                slotAdapterIndices[id] = index.copy(sort = index.sort.coerceIn(0, 65536))
+            }
+
         return TACZRuntimeSnapshot(
             packs = rawPacks.toMap(),
             packInfos = rawPackInfos.toMap(),
@@ -802,7 +976,15 @@ internal object TACZGunPackScanner {
             ammoDisplays = rawAmmoDisplays.toMap(),
             attachmentDisplays = rawAttachmentDisplays.toMap(),
             blockDisplays = rawBlockDisplays.toMap(),
+            adsPresets = rawAdsPresets.toMap(),
+            attachmentVariantIndices = attachmentVariantIndices.toMap(),
+            attachmentVariantData = rawAttachmentVariantData.toMap(),
+            attachmentVariantDisplays = rawAttachmentVariantDisplays.toMap(),
+            slotAdapterIndices = slotAdapterIndices.toMap(),
+            slotAdapterData = rawSlotAdapterData.toMap(),
+            slotAdapterDisplays = rawSlotAdapterDisplays.toMap(),
             dataScripts = rawDataScripts.toMap(),
+            clientScripts = rawClientScripts.toMap(),
             lootInjections = rawLootInjections.toList(),
             translations = rawTranslations.mapValues { (_, values) -> values.toMap() },
             issues = issues.toList(),
@@ -837,9 +1019,17 @@ internal object TACZGunPackScanner {
         rawGunDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawAmmoDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawAttachmentDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawAttachmentVariantIndices: MutableMap<ResourceLocation, TACZAttachmentVariantIndexDefinition>,
+        rawAttachmentVariantData: MutableMap<ResourceLocation, com.google.gson.JsonObject>,
+        rawAttachmentVariantDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawSlotAdapterIndices: MutableMap<ResourceLocation, TACZSlotAdapterIndexDefinition>,
+        rawSlotAdapterData: MutableMap<ResourceLocation, com.google.gson.JsonObject>,
+        rawSlotAdapterDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawBlockDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawAdsPresets: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawTranslations: MutableMap<String, LinkedHashMap<String, String>>,
         rawDataScripts: MutableMap<ResourceLocation, String>,
+        rawClientScripts: MutableMap<ResourceLocation, String>,
         rawLootInjections: MutableList<TACZLootInjectionDefinition>,
         issues: MutableList<String>,
     ): Unit {
@@ -868,9 +1058,17 @@ internal object TACZGunPackScanner {
                         rawGunDisplays = rawGunDisplays,
                         rawAmmoDisplays = rawAmmoDisplays,
                         rawAttachmentDisplays = rawAttachmentDisplays,
+                        rawAttachmentVariantIndices = rawAttachmentVariantIndices,
+                        rawAttachmentVariantData = rawAttachmentVariantData,
+                        rawAttachmentVariantDisplays = rawAttachmentVariantDisplays,
+                        rawSlotAdapterIndices = rawSlotAdapterIndices,
+                        rawSlotAdapterData = rawSlotAdapterData,
+                        rawSlotAdapterDisplays = rawSlotAdapterDisplays,
                         rawBlockDisplays = rawBlockDisplays,
+                        rawAdsPresets = rawAdsPresets,
                         rawTranslations = rawTranslations,
                         rawDataScripts = rawDataScripts,
+                        rawClientScripts = rawClientScripts,
                 rawLootInjections = rawLootInjections,
                         issues = issues,
                     )
@@ -896,9 +1094,17 @@ internal object TACZGunPackScanner {
                             rawGunDisplays = rawGunDisplays,
                             rawAmmoDisplays = rawAmmoDisplays,
                             rawAttachmentDisplays = rawAttachmentDisplays,
+                            rawAttachmentVariantIndices = rawAttachmentVariantIndices,
+                            rawAttachmentVariantData = rawAttachmentVariantData,
+                            rawAttachmentVariantDisplays = rawAttachmentVariantDisplays,
+                            rawSlotAdapterIndices = rawSlotAdapterIndices,
+                            rawSlotAdapterData = rawSlotAdapterData,
+                            rawSlotAdapterDisplays = rawSlotAdapterDisplays,
                             rawBlockDisplays = rawBlockDisplays,
+                            rawAdsPresets = rawAdsPresets,
                             rawTranslations = rawTranslations,
                             rawDataScripts = rawDataScripts,
+                            rawClientScripts = rawClientScripts,
                 rawLootInjections = rawLootInjections,
                             issues = issues,
                         )
@@ -930,60 +1136,48 @@ internal object TACZGunPackScanner {
         rawGunDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawAmmoDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawAttachmentDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawAttachmentVariantIndices: MutableMap<ResourceLocation, TACZAttachmentVariantIndexDefinition>,
+        rawAttachmentVariantData: MutableMap<ResourceLocation, com.google.gson.JsonObject>,
+        rawAttachmentVariantDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawSlotAdapterIndices: MutableMap<ResourceLocation, TACZSlotAdapterIndexDefinition>,
+        rawSlotAdapterData: MutableMap<ResourceLocation, com.google.gson.JsonObject>,
+        rawSlotAdapterDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawBlockDisplays: MutableMap<ResourceLocation, TACZDisplayDefinition>,
+        rawAdsPresets: MutableMap<ResourceLocation, TACZDisplayDefinition>,
         rawTranslations: MutableMap<String, LinkedHashMap<String, String>>,
         rawDataScripts: MutableMap<ResourceLocation, String>,
+        rawClientScripts: MutableMap<ResourceLocation, String>,
         rawLootInjections: MutableList<TACZLootInjectionDefinition>,
         issues: MutableList<String>,
     ): Unit {
-        // 兼容性修复：缺 gunpack.meta.json 时不再静默丢包，改用目录名推断 namespace 继续加载
+        // DATA-17：对齐上游 GunPackLoader#fromDirPath/fromZipPath —— 缺 meta、meta 非法、
+        // 依赖版本不匹配时整包拒载（此前是 fallback 后继续，会把半坏包拼进全局快照）。
         val packMetaText = source.readText("gunpack.meta.json")
-        var meta: TACZPackMeta = if (packMetaText != null) {
-            val parsed = runCatching { TACZJson.fromJson(packMetaText, TACZPackMeta::class.java) }.getOrNull()
-            if (parsed == null) {
-                issues += "Pack ${candidate.name} has invalid gunpack.meta.json, using fallback namespace."
-                TACZPackMeta()
-            } else {
-                parsed
-            }
-        } else {
-            issues += "Pack ${candidate.name} has no gunpack.meta.json, using fallback namespace."
-            TACZPackMeta()
+        if (packMetaText == null) {
+            issues += "Pack ${candidate.name} rejected: missing gunpack.meta.json."
+            return
         }
+        val parsedMeta = runCatching { TACZJson.fromJson(packMetaText, TACZPackMeta::class.java) }.getOrNull()
+        if (parsedMeta == null) {
+            issues += "Pack ${candidate.name} rejected: invalid gunpack.meta.json."
+            return
+        }
+        var meta: TACZPackMeta = parsedMeta
         // name 为空时用净化的目录名兜底（F3/F4 修复：实际赋值而非只记日志）
         if (meta.name.isBlank()) {
             val fallback = sanitizeNamespace(candidate.name)
             issues += "Pack ${candidate.name} has empty namespace, using '$fallback' as fallback."
             meta = meta.copy(name = fallback)
         }
-        // 兼容性修复：依赖版本不匹配时不再整包丢弃，仅记 issue 后继续加载
-        // 移植版版本号(0.1.1)与上游 1.20.1 枪包声明的版本区间不兼容，但数据格式是兼容的
-        if (!TACZPackDependencyChecker.allMatch(meta.dependencies)) {
-            issues += "Pack ${candidate.name}: some dependencies not matched, loading continues anyway."
+        // 上游：dependencies 非空且版本不匹配 → 拒载。
+        if (meta.dependencies.isNotEmpty() && !TACZPackDependencyChecker.allMatch(meta.dependencies)) {
+            issues += "Pack ${candidate.name} rejected: dependency versions not matched."
+            return
         }
 
         val packInfoByNamespace = LinkedHashMap<String, TACZPackInfo>()
-        // F2 修复：包身份最小校验 —— 先收集 entry 列表，判断是否是枪包（含 index/data/display），
-        // 不是枪包就 return 不处理任何 entry，避免 lang/script 被写入全局 map 后又被 skip 造成半加载
+        // A valid pack can contribute resources without adding a new registry entry.
         val allEntries = source.listEntries().toList()
-        val isGunPack = allEntries.any { entryName ->
-            GUNPACK_INFO_PATTERN.matcher(entryName).matches() ||
-            GUN_INDEX_PATTERN.matcher(entryName).matches() ||
-            GUN_DATA_PATTERN.matcher(entryName).matches() ||
-            ATTACHMENT_INDEX_PATTERN.matcher(entryName).matches() ||
-            ATTACHMENT_DATA_PATTERN.matcher(entryName).matches() ||
-            AMMO_INDEX_PATTERN.matcher(entryName).matches() ||
-            BLOCK_INDEX_PATTERN.matcher(entryName).matches() ||
-            BLOCK_DATA_PATTERN.matcher(entryName).matches() ||
-            GUN_DISPLAY_PATTERN.matcher(entryName).matches() ||
-            AMMO_DISPLAY_PATTERN.matcher(entryName).matches() ||
-            ATTACHMENT_DISPLAY_PATTERN.matcher(entryName).matches() ||
-            BLOCK_DISPLAY_PATTERN.matcher(entryName).matches()
-        }
-        if (!isGunPack) {
-            issues += "Pack ${candidate.name} has no gunpack content (index/data/display); skipped (not a TACZ gun pack)."
-            return
-        }
         // 兼容层 ③ C2：把可下发的原始文件随包留在快照里。
         // 用同一个 source 读，保证"下发的"与"解析的"是同源字节；zip 包也能读到（旧的磁盘遍历做不到）。
         val syncableFiles = LinkedHashMap<String, String>()
@@ -1067,7 +1261,17 @@ internal object TACZGunPackScanner {
                     RECIPE_FILTER_PATTERN.matcher(entryName).matches() -> {
                         val id = resourceIdFrom(entryName, RECIPE_FILTER_PATTERN)
                         val filter = TACZJson.fromJson(requireNotNull(source.readText(entryName)), TACZRecipeFilterDefinition::class.java)
-                        putOrReport(rawRecipeFilters, id, filter, candidate.name, "recipe filter", issues)
+                        // DATA-07：同 id 的配方过滤器跨包合并白/黑名单（对齐上游 RecipeFilter.merge），
+                        // 而不是后加载覆盖或报重复。
+                        val existing = rawRecipeFilters[id]
+                        rawRecipeFilters[id] = if (existing == null) {
+                            filter
+                        } else {
+                            TACZRecipeFilterDefinition(
+                                whitelist = existing.whitelist + filter.whitelist,
+                                blacklist = existing.blacklist + filter.blacklist,
+                            )
+                        }
                     }
                     LOOT_INJECTOR_PATTERN.matcher(entryName).matches() -> {
                         val id = resourceIdFrom(entryName, LOOT_INJECTOR_PATTERN)
@@ -1103,9 +1307,37 @@ internal object TACZGunPackScanner {
                         val id = resourceIdFrom(entryName, ATTACHMENT_DISPLAY_PATTERN)
                         putOrReport(rawAttachmentDisplays, id, TACZDisplayDefinition(id, TACZJson.parseObject(requireNotNull(source.readText(entryName)))), candidate.name, "attachment display", issues)
                     }
+                    ATTACHMENT_VARIANT_INDEX_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, ATTACHMENT_VARIANT_INDEX_PATTERN)
+                        putOrReport(rawAttachmentVariantIndices, id, TACZJson.fromJson(requireNotNull(source.readText(entryName)), TACZAttachmentVariantIndexDefinition::class.java), candidate.name, "attachment variant index", issues)
+                    }
+                    ATTACHMENT_VARIANT_DATA_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, ATTACHMENT_VARIANT_DATA_PATTERN)
+                        putOrReport(rawAttachmentVariantData, id, TACZJson.parseObject(requireNotNull(source.readText(entryName))), candidate.name, "attachment variant data", issues)
+                    }
+                    SLOT_ADAPTER_INDEX_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, SLOT_ADAPTER_INDEX_PATTERN)
+                        putOrReport(rawSlotAdapterIndices, id, TACZJson.fromJson(requireNotNull(source.readText(entryName)), TACZSlotAdapterIndexDefinition::class.java), candidate.name, "slot adapter index", issues)
+                    }
+                    SLOT_ADAPTER_DATA_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, SLOT_ADAPTER_DATA_PATTERN)
+                        putOrReport(rawSlotAdapterData, id, TACZJson.parseObject(requireNotNull(source.readText(entryName))), candidate.name, "slot adapter data", issues)
+                    }
+                    ATTACHMENT_VARIANT_DISPLAY_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, ATTACHMENT_VARIANT_DISPLAY_PATTERN)
+                        putOrReport(rawAttachmentVariantDisplays, id, TACZDisplayDefinition(id, TACZJson.parseObject(requireNotNull(source.readText(entryName)))), candidate.name, "attachment variant display", issues)
+                    }
+                    SLOT_ADAPTER_DISPLAY_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, SLOT_ADAPTER_DISPLAY_PATTERN)
+                        putOrReport(rawSlotAdapterDisplays, id, TACZDisplayDefinition(id, TACZJson.parseObject(requireNotNull(source.readText(entryName)))), candidate.name, "slot adapter display", issues)
+                    }
                     BLOCK_DISPLAY_PATTERN.matcher(entryName).matches() -> {
                         val id = resourceIdFrom(entryName, BLOCK_DISPLAY_PATTERN)
                         putOrReport(rawBlockDisplays, id, TACZDisplayDefinition(id, TACZJson.parseObject(requireNotNull(source.readText(entryName)))), candidate.name, "block display", issues)
+                    }
+                    ADS_PRESET_PATTERN.matcher(entryName).matches() -> {
+                        val id = resourceIdFrom(entryName, ADS_PRESET_PATTERN)
+                        putOrReport(rawAdsPresets, id, TACZDisplayDefinition(id, TACZJson.parseObject(requireNotNull(source.readText(entryName)))), candidate.name, "ads preset", issues)
                     }
                     LANG_PATTERN.matcher(entryName).matches() -> {
                         val matcher = LANG_PATTERN.matcher(entryName)
@@ -1125,11 +1357,10 @@ internal object TACZGunPackScanner {
                         }
                     }
                     ASSET_SCRIPT_PATTERN.matcher(entryName).matches() -> {
-                        // 上游规范位置：assets/<ns>/scripts/<path>.lua → 脚本 id 仍是 <ns>:<path>
                         val id = resourceIdFrom(entryName, ASSET_SCRIPT_PATTERN)
                         val scriptSource = source.readText(entryName)
                         if (scriptSource != null) {
-                            rawDataScripts[id] = scriptSource
+                            rawClientScripts[id] = scriptSource
                         }
                     }
                 }
@@ -1525,10 +1756,11 @@ internal object TACZAttachmentModifierRegistry {
         "knockback" to TACZNumericModifierReader(id = "knockback"),
         "pierce" to TACZNumericModifierReader(id = "pierce"),
         "recoil" to TACZRecoilModifierReader,
+        "recoil_push" to TACZRecoilPushModifierReader,
         "rpm" to TACZNumericModifierReader(id = "rpm"),
-        "silence" to TACZRawJsonModifierReader(id = "silence"),
+        "silence" to TACZSilenceModifierReader,
         "weight_modifier" to TACZNumericModifierReader(id = "weight_modifier", optionalField = "weight"),
-        "movement_speed" to TACZRawJsonModifierReader(id = "movement_speed"),
+        "movement_speed" to TACZMovementSpeedModifierReader,
     )
 
     /**
@@ -1756,11 +1988,50 @@ private object TACZInaccuracyModifierReader : TACZModifierReader<Map<String, Mod
     }
 }
 
-private class TACZRawJsonModifierReader(
-    override val id: String,
-) : TACZModifierReader<JsonElement> {
-    override fun read(rawJson: String, jsonObject: JsonObject): JsonProperty<JsonElement>? =
-        jsonObject.get(id)?.let(::TACZSimpleJsonProperty)
+/**
+ * API-03：recoil_push 的 typed reader。
+ * 解析期一次成型为 [GunRecoilPushData]，结算侧不再对每个配件重复 GSON 解析。
+ */
+private object TACZRecoilPushModifierReader : TACZModifierReader<GunRecoilPushData> {
+    override val id: String = "recoil_push"
+
+    override fun read(rawJson: String, jsonObject: JsonObject): JsonProperty<GunRecoilPushData>? =
+        jsonObject.getAsJsonObject(id)?.let { TACZSimpleJsonProperty(GunRecoilPushData.fromJson(it)) }
+}
+
+/** API-03：silence 的 typed reader（distance + use_silence_sound）。 */
+private object TACZSilenceModifierReader : TACZModifierReader<TACZSilenceModifierValue> {
+    override val id: String = "silence"
+
+    override fun read(rawJson: String, jsonObject: JsonObject): JsonProperty<TACZSilenceModifierValue>? {
+        val silence = jsonObject.getAsJsonObject(id) ?: return null
+        val distance = silence.get("distance")
+            ?.takeIf { !it.isJsonNull }
+            ?.let { TACZJson.GSON.fromJson(it, Modifier::class.java) }
+            ?: Modifier(
+                addend = silence.get("distance_addend")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0,
+            )
+        val useSilenceSound = silence.get("use_silence_sound")
+            ?.takeIf { !it.isJsonNull }
+            ?.asBoolean ?: false
+        return TACZSimpleJsonProperty(TACZSilenceModifierValue(distance, useSilenceSound))
+    }
+}
+
+/** API-03：movement_speed 的 typed reader（base/aim/reload）。 */
+private object TACZMovementSpeedModifierReader : TACZModifierReader<TACZMovementSpeedModifierValue> {
+    override val id: String = "movement_speed"
+
+    override fun read(rawJson: String, jsonObject: JsonObject): JsonProperty<TACZMovementSpeedModifierValue>? {
+        val speed = jsonObject.getAsJsonObject(id) ?: return null
+        return TACZSimpleJsonProperty(
+            TACZMovementSpeedModifierValue(
+                base = speed.get("base")?.takeIf { it.isJsonPrimitive }?.asFloat ?: 0f,
+                aim = speed.get("aim")?.takeIf { it.isJsonPrimitive }?.asFloat ?: 0f,
+                reload = speed.get("reload")?.takeIf { it.isJsonPrimitive }?.asFloat ?: 0f,
+            ),
+        )
+    }
 }
 
 private class TACZSimpleJsonProperty<T>(value: T) : JsonProperty<T>(value) {
@@ -1936,8 +2207,10 @@ private class TACZDirectoryPackSource(private val root: File) : TACZPackSource {
     }
 
     override fun readText(path: String): String? {
-        val file = root.toPath().resolve(path)
-        if (!Files.isRegularFile(file)) {
+        // S7 换包工程：path 含 Windows 非法字符（如双冒号音效 id）时按"不存在"处理，
+        // 对齐上游 1.20 tryParse-null 静默跳过语义（Illegal char <:> InvalidPathException 防御）。
+        val file = runCatching { root.toPath().resolve(path) }.getOrNull() ?: return null
+        if (!runCatching { Files.isRegularFile(file) }.getOrDefault(false)) {
             return null
         }
         return Files.newBufferedReader(file, StandardCharsets.UTF_8).use { it.readText() }

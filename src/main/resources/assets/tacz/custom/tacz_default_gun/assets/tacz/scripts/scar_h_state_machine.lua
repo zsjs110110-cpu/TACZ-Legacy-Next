@@ -1,6 +1,6 @@
 -- 脚本的位置是 "{命名空间}:{路径}"，那么 require 的格式为 "{命名空间}_{路径}"
 -- 注意！require 取得的内容不应该被修改，应仅调用
-local default = require("tacz_default_state_machine")
+local default = require("tacz_default_state_machine_v2")
 local STATIC_TRACK_LINE = default.STATIC_TRACK_LINE
 local MAIN_TRACK = default.MAIN_TRACK
 local main_track_states = default.main_track_states
@@ -68,9 +68,11 @@ local function runInspectAnimation(context)
         if (ext == 0) then
             context:runAnimation("inspect_empty", track, false, PLAY_ONCE_STOP, 0.2)
         elseif (ext == 1) then
-            context:runAnimation("inspect_empty_xmag", track, false, PLAY_ONCE_STOP, 0.2)
-        elseif (ext == 2 or ext == 3) then
-            context:runAnimation("inspect_empty_xmag", track, false, PLAY_ONCE_STOP, 0.2)
+            context:runAnimation("inspect_empty_xmag_12", track, false, PLAY_ONCE_STOP, 0.2)
+        elseif (ext == 2) then
+            context:runAnimation("inspect_empty_xmag_12", track, false, PLAY_ONCE_STOP, 0.2)
+        elseif (ext == 3) then
+            context:runAnimation("inspect_empty_xmag_3", track, false, PLAY_ONCE_STOP, 0.2)
         else
             context:runAnimation("inspect_empty", track, false, PLAY_ONCE_STOP, 0.2)
         end
@@ -79,7 +81,9 @@ local function runInspectAnimation(context)
             context:runAnimation("inspect", track, false, PLAY_ONCE_STOP, 0.2)
         elseif (ext == 1) then
             context:runAnimation("inspect_xmag", track, false, PLAY_ONCE_STOP, 0.2)
-        elseif (ext == 2 or ext == 3) then
+        elseif (ext == 2) then
+            context:runAnimation("inspect_xmag", track, false, PLAY_ONCE_STOP, 0.2)
+        elseif (ext == 3) then
             context:runAnimation("inspect_xmag", track, false, PLAY_ONCE_STOP, 0.2)
         else
             context:runAnimation("inspect", track, false, PLAY_ONCE_STOP, 0.2)

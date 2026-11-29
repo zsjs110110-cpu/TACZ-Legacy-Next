@@ -13,6 +13,7 @@ import com.tacz.legacy.client.model.functional.AttachmentRender;
 import com.tacz.legacy.client.model.functional.BeamRenderer;
 import com.tacz.legacy.client.model.functional.LeftHandRender;
 import com.tacz.legacy.client.model.functional.MuzzleFlashRender;
+import com.tacz.legacy.client.model.functional.RangefinderImpactPredictionRender;
 import com.tacz.legacy.client.model.functional.RightHandRender;
 import com.tacz.legacy.client.model.functional.ShellRender;
 import com.tacz.legacy.client.model.functional.TextShowRender;
@@ -38,9 +39,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 
 import static com.tacz.legacy.client.model.GunModelConstant.ATTACHMENT_ADAPTER_NODE;
 import static com.tacz.legacy.client.model.GunModelConstant.ATTACHMENT_POS_SUFFIX;
+import static com.tacz.legacy.client.model.GunModelConstant.BULLET_IN_BARREL;
+import static com.tacz.legacy.client.model.GunModelConstant.BULLET_IN_MAG;
+import static com.tacz.legacy.client.model.GunModelConstant.BULLET_CHAIN;
 import static com.tacz.legacy.client.model.GunModelConstant.CARRY;
 import static com.tacz.legacy.client.model.GunModelConstant.DEFAULT_ATTACHMENT_SUFFIX;
 import static com.tacz.legacy.client.model.GunModelConstant.FIXED_ORIGIN_NODE;
@@ -58,6 +63,7 @@ import static com.tacz.legacy.client.model.GunModelConstant.MAG_STANDARD;
 import static com.tacz.legacy.client.model.GunModelConstant.MOUNT;
 import static com.tacz.legacy.client.model.GunModelConstant.MAG_NORMAL_NODE;
 import static com.tacz.legacy.client.model.GunModelConstant.MUZZLE_FLASH_ORIGIN_NODE;
+import static com.tacz.legacy.client.model.GunModelConstant.RANGEFINDER_IMPACT_PREDICTION_NODE;
 import static com.tacz.legacy.client.model.GunModelConstant.REFIT_VIEW_NODE;
 import static com.tacz.legacy.client.model.GunModelConstant.REFIT_VIEW_PREFIX;
 import static com.tacz.legacy.client.model.GunModelConstant.REFIT_VIEW_SUFFIX;
@@ -99,6 +105,9 @@ public class BedrockGunModel extends BedrockAnimatedModel {
     private List<BedrockPart> scopePosPath;
     @Nullable
     private List<BedrockPart> muzzleFlashPosPath;
+    /** CL06：动画 particle_effects 引用的 locator 骨骼路径（名字 → 骨骼链）。 */
+    private final Map<String, List<BedrockPart>> particleLocatorPaths = new java.util.HashMap<>();
+    private final Set<String> particleLocatorNames = new HashSet<>();
     @Nullable
     private List<BedrockPart> fixedOriginPath;
     @Nullable
@@ -111,6 +120,8 @@ public class BedrockGunModel extends BedrockAnimatedModel {
     private ResourceLocation activeGunTexture;
 
     private boolean renderHand = false;
+    /** CL21：TextShow 的上下文门控——仅本地第一人称手持时为 true（上游 TextShowRender L40-42）。 */
+    private boolean firstPersonHand = false;
     private ItemStack currentGunItem = ItemStack.EMPTY;
     private int currentExtendMagLevel = 0;
     @Nullable
@@ -135,6 +146,12 @@ public class BedrockGunModel extends BedrockAnimatedModel {
         this.setFunctionalRenderer(LEFTHAND_POS_NODE, bedrockPart -> leftHandRender);
         this.setFunctionalRenderer(RIGHTHAND_POS_NODE, bedrockPart -> rightHandRender);
         this.setFunctionalRenderer(MUZZLE_FLASH_ORIGIN_NODE, bedrockPart -> muzzleFlashRender);
+        // 枪管内的子弹，用于闭膛待机枪械（S3.2，对齐上游 BedrockGunModel#BULLET_IN_BARREL）
+        this.setFunctionalRenderer(BULLET_IN_BARREL, bedrockPart -> ammoHiddenRender(bedrockPart, iGun -> iGun.hasBulletInBarrel(currentGunItem)));
+        // 弹匣内子弹，会在弹匣打空时隐藏（S3.2，对齐上游 BULLET_IN_MAG）
+        this.setFunctionalRenderer(BULLET_IN_MAG, bedrockPart -> ammoHiddenRender(bedrockPart, iGun -> iGun.getCurrentAmmoCount(currentGunItem) > 0));
+        // 弹链，多用于机枪，在子弹打空时隐藏（S3.2，对齐上游 BULLET_CHAIN）
+        this.setFunctionalRenderer(BULLET_CHAIN, bedrockPart -> ammoHiddenRender(bedrockPart, iGun -> iGun.getCurrentAmmoCount(currentGunItem) > 0));
         this.setFunctionalRenderer(MOUNT, this::mountVisibilityRender);
         this.setFunctionalRenderer(CARRY, bedrockPart -> scopeVisibilityRender(bedrockPart, false));
         this.setFunctionalRenderer(SIGHT_FOLDED, bedrockPart -> scopeVisibilityRender(bedrockPart, true));
@@ -190,6 +207,38 @@ public class BedrockGunModel extends BedrockAnimatedModel {
     public void setTextShowList(Map<String, TextShow> textShowList) {
         textShowList.forEach((name, textShow) ->
                 this.setFunctionalRenderer(name, bedrockPart -> new TextShowRender(this, textShow, currentGunItem)));
+        // CL01：只有 text_show 显式配置 rangefinder 且模型含预测节点时才注册。
+        boolean hasRangefinder = textShowList.values().stream().anyMatch(textShow -> textShow.getRangefinder() != null);
+        if (hasRangefinder && getNode(RANGEFINDER_IMPACT_PREDICTION_NODE) != null) {
+            this.setFunctionalRenderer(RANGEFINDER_IMPACT_PREDICTION_NODE,
+                    bedrockPart -> new RangefinderImpactPredictionRender(this));
+        }
+    }
+
+    /**
+     * CL06：缓存动画 particle_effects 引用的 locator 骨骼路径。
+     * 每帧调用也只在名字集合变化时重建，避免重复遍历 modelMap。
+     */
+    public void cacheParticleLocatorPaths(java.util.Collection<String> names) {
+        if (names == null) {
+            return;
+        }
+        if (particleLocatorNames.size() == names.size() && particleLocatorNames.containsAll(names)) {
+            return;
+        }
+        particleLocatorNames.clear();
+        particleLocatorNames.addAll(names);
+        particleLocatorPaths.clear();
+        for (String name : names) {
+            List<BedrockPart> path = getPath(modelMap.get(name));
+            if (path != null && !path.isEmpty()) {
+                particleLocatorPaths.put(name, path);
+            }
+        }
+    }
+
+    public Map<String, List<BedrockPart>> getParticleLocatorPaths() {
+        return particleLocatorPaths;
     }
 
     private void allAttachmentRender() {
@@ -295,6 +344,19 @@ public class BedrockGunModel extends BedrockAnimatedModel {
         return null;
     }
 
+    /**
+     * S3.2（对齐上游 BedrockGunModel#ammoHiddenRender）：子弹相关节点（膛内/弹匣/弹链）的
+     * 可见性渲染器——拿不到 IGun（非枪物品）时保持默认可见，拿到时按弹药谓词设置 visible。
+     */
+    @Nullable
+    private IFunctionalRenderer ammoHiddenRender(BedrockPart bedrockPart, Predicate<IGun> predicate) {
+        IGun iGun = IGun.getIGunOrNull(currentGunItem);
+        if (iGun != null) {
+            bedrockPart.visible = predicate.test(iGun);
+        }
+        return null;
+    }
+
     @Nullable
     private IFunctionalRenderer renderAdditionalMagazine(BedrockPart bedrockPart) {
         return new IFunctionalRenderer() {
@@ -391,15 +453,77 @@ public class BedrockGunModel extends BedrockAnimatedModel {
         }
     }
 
+    private boolean scopePreRendered;
+    public boolean isScopePreRendered() { return scopePreRendered; }
+
     public void render(ItemStack gunItem) {
         updateAttachmentRuntime(gunItem);
+        ItemStack scope = currentAttachmentItem.get(AttachmentType.SCOPE);
+        boolean candidate = com.tacz.legacy.client.model.functional.ScopeGunStencil.eligible(
+                BeamRenderer.getRenderContext().isFirstPerson(), AttachmentRender.hasScopeModel(scope),
+                scopePosPath != null && !scopePosPath.isEmpty(),
+                com.tacz.legacy.client.render.ShadowPassGuard.isShadowPass(), false);
+        if (candidate) renderScopeBeforeGun(scope);
+        else super.render();
+        // CL15：光束改到枪体之后绘制。1.12 的加色光束若先于枪体提交，近距离光束会被随后写入的
+        // 枪体深度整体裁掉（实测先绘制时整段不可见）；上游用 VIEW_OFFSET_Z_LAYERING 保证层级，
+        // 这里用“后绘制 + 深度测试 + 多边形偏移”达到同等效果。
         if (laserBeamPath != null) {
             BeamRenderer.renderLaserBeam(gunItem, laserBeamPath);
         }
-        super.render();
         logFocusedSmokeMagRenderState(gunItem);
     }
 
+    private void renderScopeBeforeGun(ItemStack scope) {
+        // Stencil attributes are raw GL state (no GlStateManager stencil cache).
+        GL11.glPushAttrib(GL11.GL_STENCIL_BUFFER_BIT);
+        boolean stencilAvailable = false;
+        boolean previousPreRendered = scopePreRendered;
+        try (com.tacz.legacy.client.model.functional.ScopeGunStencil proof =
+                     new com.tacz.legacy.client.model.functional.ScopeGunStencil()) {
+            stencilAvailable = com.tacz.legacy.client.util.RenderHelper.enableItemEntityStencilTest();
+            boolean useDepthMask = !stencilAvailable || GL11.glGetInteger(GL11.GL_STENCIL_BITS) < 8;
+            int framebuffer = GL11.glGetInteger(0x8CA6); // GL_FRAMEBUFFER_BINDING
+            com.tacz.legacy.client.util.RenderHelper.disableItemEntityStencilTest();
+            try (com.tacz.legacy.client.render.KudaScopeHandStabilizer handShader =
+                         com.tacz.legacy.client.render.KudaScopeHandStabilizer.begin(!stencilAvailable, scope);
+                 com.tacz.legacy.client.model.functional.ScopeGunDepthMask ignored =
+                         new com.tacz.legacy.client.model.functional.ScopeGunDepthMask(useDepthMask)) {
+                int savedActiveTexture = GL11.glGetInteger(org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE);
+                int savedTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+                net.minecraft.client.renderer.GlStateManager.pushMatrix();
+                try {
+                    for (BedrockPart part : scopePosPath) part.translateAndRotateAndScale();
+                    int light = (int) net.minecraft.client.renderer.OpenGlHelper.lastBrightnessX
+                            | ((int) net.minecraft.client.renderer.OpenGlHelper.lastBrightnessY << 16);
+                    AttachmentRender.renderAttachment(scope, currentGunItem, activeGunTexture, light, false);
+                    scopePreRendered = true;
+                } finally {
+                    net.minecraft.client.renderer.GlStateManager.popMatrix();
+                    net.minecraft.client.renderer.GlStateManager.setActiveTexture(savedActiveTexture);
+                    net.minecraft.client.renderer.GlStateManager.bindTexture(savedTexture);
+                    GL11.glBindTexture(GL11.GL_TEXTURE_2D, savedTexture);
+                }
+                if (!useDepthMask && proof.canClip(GL11.glGetInteger(GL11.GL_STENCIL_BITS),
+                        framebuffer == GL11.glGetInteger(0x8CA6))) {
+                    GL11.glEnable(GL11.GL_STENCIL_TEST);
+                    GL11.glStencilMask(0);
+                    GL11.glStencilFunc(GL11.GL_GREATER, 127, 0xFF);
+                    GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
+                }
+                super.render();
+            }
+        } finally {
+            scopePreRendered = previousPreRendered;
+            try {
+                if (stencilAvailable) com.tacz.legacy.client.util.RenderHelper.clearStencilSafely();
+            } finally {
+                GL11.glPopAttrib();
+            }
+        }
+    }
+
+    // Bloom renders in its own target; never reuse the NORMAL-pass aperture or suppression flag.
     public void renderBloom(ItemStack gunItem) {
         updateAttachmentRuntime(gunItem);
         super.renderBloom();
@@ -587,5 +711,14 @@ public class BedrockGunModel extends BedrockAnimatedModel {
 
     public void setRenderHand(boolean renderHand) {
         this.renderHand = renderHand;
+    }
+
+    /** CL21：当前是否处于本地第一人称手持渲染（TextShow 只在该上下文显示）。 */
+    public boolean isFirstPersonHand() {
+        return firstPersonHand;
+    }
+
+    public void setFirstPersonHand(boolean firstPersonHand) {
+        this.firstPersonHand = firstPersonHand;
     }
 }

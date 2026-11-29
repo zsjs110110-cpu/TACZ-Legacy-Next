@@ -75,8 +75,9 @@ class ExclusiveAttachmentNumericTest {
         )
         val mods = TACZGunPropertyResolver.collectInaccuracyModifiers(snapshot, listOf(stockId), emptyMap())
         val result = TACZAttachmentModifierRegistry.evalInaccuracy(mods, defaults)
-        // 5 × 0.9
-        assertEquals(4.5f, result["stand"]!!, 1e-4f)
+        // 1.2.0 包把 oem_stock_tactical 的散布乘数从通用 inaccuracy 移到 aim_inaccuracy，
+        // 腰射 stand/move 不再受乘 → 保持基准 5。
+        assertEquals(5.0f, result["stand"]!!, 1e-4f)
     }
 
     @Test

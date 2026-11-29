@@ -87,7 +87,7 @@ public class AnimationStateMachine<T extends AnimationStateContext> {
     }
 
     public void setExitingTime(long keepTime) {
-        this.exitingTime = System.currentTimeMillis() + keepTime;
+        this.exitingTime = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() + keepTime;
     }
 
     public long getExitingTime() {

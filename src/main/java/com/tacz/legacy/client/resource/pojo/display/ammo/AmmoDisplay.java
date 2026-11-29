@@ -4,6 +4,7 @@ import com.google.gson.annotations.SerializedName;
 import net.minecraft.util.ResourceLocation;
 
 import javax.annotation.Nullable;
+import java.util.List;
 
 /**
  * Ammo display POJO — deserialized from gun pack ammo display JSON.
@@ -36,6 +37,28 @@ public class AmmoDisplay {
     @Nullable
     @SerializedName("particle")
     private AmmoParticle particle;
+
+    /**
+     * 命中表面特效粒子配置（上游 1.2.0 AmmoDisplay.hit_surface_particles，S4.5）。
+     * 枪 display 的 gun_ammo 段配置优先覆盖本列表；两者都缺省时无额外粒子。
+     */
+    @Nullable
+    @SerializedName("hit_surface_particles")
+    private List<HitSurfaceParticle> hitSurfaceParticles;
+
+    /**
+     * 命中方块碎屑粒子数量（S4.5）；null = 默认 3、clamp ≤32，语义与上游一致。
+     */
+    @Nullable
+    @SerializedName("hit_block_particle_count")
+    private Integer hitBlockParticleCount;
+
+    /**
+     * 是否生成弹孔（S4.5）；null = 默认 true；枪 display 的 gun_ammo 段可覆盖。
+     */
+    @Nullable
+    @SerializedName("enable_bullet_hole")
+    private Boolean bulletHoleEnabled;
 
     @Nullable
     @SerializedName("transform")
@@ -70,6 +93,21 @@ public class AmmoDisplay {
     @Nullable
     public AmmoParticle getParticle() {
         return particle;
+    }
+
+    @Nullable
+    public List<HitSurfaceParticle> getHitSurfaceParticles() {
+        return hitSurfaceParticles;
+    }
+
+    @Nullable
+    public Integer getHitBlockParticleCount() {
+        return hitBlockParticleCount;
+    }
+
+    @Nullable
+    public Boolean getBulletHoleEnabled() {
+        return bulletHoleEnabled;
     }
 
     @Nullable

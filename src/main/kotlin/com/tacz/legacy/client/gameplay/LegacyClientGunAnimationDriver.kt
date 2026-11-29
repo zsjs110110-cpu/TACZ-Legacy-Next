@@ -130,7 +130,7 @@ internal object LegacyClientGunAnimationDriver {
         val stack = player.heldItemMainhand
         val display = resolveDisplayInstance(stack) ?: return false
         val stateMachine = display.animationStateMachine ?: return false
-        if (!stateMachine.isInitialized && stateMachine.exitingTime < System.currentTimeMillis()) {
+        if (!stateMachine.isInitialized && stateMachine.exitingTime < com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()) {
             prepareContext(stateMachine, stack, display, partialTicks)
             stateMachine.initialize()
             stateMachine.trigger(GunAnimationConstant.INPUT_DRAW)
@@ -145,7 +145,7 @@ internal object LegacyClientGunAnimationDriver {
 
     internal fun visualUpdateExitingAnimation(partialTicks: Float): Boolean {
         val stateMachine = exitingStateMachine ?: return false
-        if (stateMachine.exitingTime < System.currentTimeMillis()) {
+        if (stateMachine.exitingTime < com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()) {
             clearTransientState()
             return false
         }

@@ -91,6 +91,32 @@ class LegacyGunSmithingRuntimeTest {
         }
     }
 
+    @Test
+    fun `plan output batches splits by min of max stack size and 127`() {
+        // 对齐上游 GunSmithTableMenu#quickMoveStack：stackLimit = min(maxStackSize, 127)，
+        // while+split 分批——实体包/NBT 里物品数量是 byte，单批 >127 溢出
+        val bigResult = ItemStack(net.minecraft.init.Items.DIAMOND, 200)
+        val batches = LegacyGunSmithingRuntime.planOutputBatches(bigResult)
+        assertEquals(listOf(64, 64, 64, 8), batches.map { it.count })
+        // 原始 result 栈不被批处理消耗（craft 返回给 GUI 的仍是完整输出）
+        assertEquals(200, bigResult.count)
+
+        // maxStackSize > 127 的物品封顶 127：200 → 127 + 73
+        val bigStackItem = net.minecraft.item.Item().setMaxStackSize(128)
+        val capped = LegacyGunSmithingRuntime.planOutputBatches(ItemStack(bigStackItem, 200))
+        assertEquals(listOf(127, 73), capped.map { it.count })
+
+        // 单件结果一批
+        val single = LegacyGunSmithingRuntime.planOutputBatches(ItemStack(net.minecraft.init.Items.DIAMOND, 1))
+        assertEquals(listOf(1), single.map { it.count })
+
+        // 不可堆叠（maxStackSize=1）的 200 个 → 200 批、每批 1
+        val unstackable = net.minecraft.item.Item().setMaxStackSize(1)
+        val many = LegacyGunSmithingRuntime.planOutputBatches(ItemStack(unstackable, 200))
+        assertEquals(200, many.size)
+        assertTrue(many.all { it.count == 1 })
+    }
+
     private fun withDefaultPackSnapshot(block: () -> Unit) {
         val gameDir = Files.createTempDirectory("tacz-gunsmith-default").toFile()
         try {

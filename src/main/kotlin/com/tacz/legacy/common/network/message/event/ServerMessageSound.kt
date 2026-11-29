@@ -104,14 +104,16 @@ public class ServerMessageSound() : IMessage {
                         )
                         return@addScheduledTask
                     }
-                val soundId = display.getSound(message.soundName)
+                val sound = display.getSound(message.soundName)
                     ?: run {
                         com.tacz.legacy.common.resource.TACZMissingIdReporter.report(
                             "gun sound", "${message.gunId}/${message.soundName}", "network sound",
                         )
                         return@addScheduledTask
                     }
-                GunSoundPlayManager.playNetworkSound(entity, soundId, message.volume, message.pitch, message.distance)
+                // S3.4：SoundData 对象形式（volume/pitch/随机范围）在播放侧 resolve，
+                // 服务器下发的 volume/pitch 作为 fallback（对齐上游 SoundPlayManager#playMessageSound）
+                GunSoundPlayManager.playNetworkSound(entity, sound, message.volume, message.pitch, message.distance)
             }
             return null
         }

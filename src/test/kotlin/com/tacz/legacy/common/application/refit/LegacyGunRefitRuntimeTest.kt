@@ -126,6 +126,67 @@ class LegacyGunRefitRuntimeTest {
     }
 
     @Test
+    fun `only authorized OEM attachments are offered as virtual refit choices`() {
+        withCustomSnapshot {
+            val gun = LegacyItems.MODERN_KINETIC_GUN
+            val gunStack = ItemStack(gun)
+            gun.setGunId(gunStack, ResourceLocation("demo", "refit_rifle"))
+            val scopeId = ResourceLocation("demo", "scope_ok")
+            val type = AttachmentType.SCOPE
+
+            val choice = LegacyGunRefitRuntime.compatibleVirtualAttachments(gunStack, type, emptySet()).single()
+            assertEquals(scopeId, LegacyItems.ATTACHMENT.getAttachmentId(choice))
+            assertTrue(LegacyGunRefitRuntime.isVirtualOem(choice.copy()))
+            assertTrue(LegacyGunRefitRuntime.compatibleVirtualAttachments(gunStack, type, setOf(scopeId)).isEmpty())
+            assertEquals(null, LegacyGunRefitRuntime.virtualAttachment(gunStack, type, ResourceLocation("demo", "scope_blocked")))
+            gun.setAttachmentLock(gunStack, true)
+            assertEquals(null, LegacyGunRefitRuntime.virtualAttachment(gunStack, type, scopeId))
+        }
+    }
+
+    @Test
+    fun `factory attachments are marked virtual without reclassifying an existing physical stack`() {
+        withCustomSnapshot {
+            val gun = LegacyItems.MODERN_KINETIC_GUN
+            val gunId = ResourceLocation("demo", "refit_rifle")
+            val laserId = ResourceLocation("demo", "laser_ok")
+            val type = AttachmentType.LASER
+            val factoryGun = ItemStack(gun)
+            gun.setGunId(factoryGun, gunId)
+            gun.installDefaultAttachments(factoryGun)
+            assertEquals(laserId, gun.getAttachmentId(factoryGun, type))
+            assertTrue(requireNotNull(gun.getAttachmentTag(factoryGun, type)).getBoolean("VirtualOemAttachment"))
+            assertTrue(gun.getBuiltinAttachment(factoryGun, type).isEmpty)
+
+            val usedGun = ItemStack(gun)
+            gun.setGunId(usedGun, gunId)
+            val physicalLaser = ItemStack(LegacyItems.ATTACHMENT)
+            LegacyItems.ATTACHMENT.setAttachmentId(physicalLaser, laserId)
+            gun.installAttachment(usedGun, physicalLaser)
+            gun.installDefaultAttachments(usedGun)
+            assertEquals(laserId, gun.getAttachmentId(usedGun, type))
+            assertFalse(requireNotNull(gun.getAttachmentTag(usedGun, type)).getBoolean("VirtualOemAttachment"))
+        }
+    }
+
+    @Test
+    fun legacyFactoryFallbackPreservesExplicitlyEmptiedSlots() {
+        withCustomSnapshot {
+            val gun = LegacyItems.MODERN_KINETIC_GUN
+            val stack = ItemStack(gun)
+            gun.setGunId(stack, ResourceLocation("demo", "refit_rifle"))
+            val type = AttachmentType.LASER
+
+            val fallback = gun.getBuiltinAttachment(stack, type)
+            assertEquals(ResourceLocation("demo", "laser_ok"), LegacyItems.ATTACHMENT.getAttachmentId(fallback))
+            gun.unloadAttachment(stack, type)
+            assertTrue(gun.getBuiltinAttachment(stack, type).isEmpty)
+            gun.installDefaultAttachments(stack)
+            assertTrue(gun.getAttachment(stack, type).isEmpty)
+        }
+    }
+
+    @Test
     fun `extended mag capacity and ammo refund follow attachment level data`() {
         withCustomSnapshot {
             val gunStack = ItemStack(LegacyItems.MODERN_KINETIC_GUN)
@@ -196,7 +257,11 @@ class LegacyGunRefitRuntimeTest {
                       "extended_mag_ammo_amount": [40, 45, 50],
                       "rpm": 600,
                       "aim_time": 0.15,
-                      "allow_attachment_types": ["scope", "laser", "extended_mag"]
+                      "allow_attachment_types": ["scope", "laser", "extended_mag"],
+                      "builtin_attachments": {
+                        "scope": ["demo:scope_ok"],
+                        "laser": { "default_attached": "demo:laser_ok" }
+                      }
                     }
                 """.trimIndent())
                 writeEntry(zip, "data/demo/index/ammo/test_round.json", """

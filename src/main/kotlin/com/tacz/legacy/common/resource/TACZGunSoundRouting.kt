@@ -18,6 +18,41 @@ public data class TACZNearbyFireSoundProfile(
 )
 
 public object TACZGunSoundRouting {
+    /** DEFAULT billboard uses the effective MUZZLE attachment's typed silence flag, as upstream. */
+    @JvmStatic
+    public fun shouldHideDefaultMuzzleFlash(stack: ItemStack): Boolean {
+        val gun = stack.item as? IGun ?: return false
+        val installed = gun.getAttachmentId(stack, AttachmentType.MUZZLE)
+        val id = if (installed != DefaultAssets.EMPTY_ATTACHMENT_ID) installed
+            else gun.getBuiltInAttachmentId(stack, AttachmentType.MUZZLE)
+        if (id == DefaultAssets.EMPTY_ATTACHMENT_ID) return false
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val exclusive = snapshot.guns[gun.getGunId(stack)]?.data?.exclusiveAttachments ?: emptyMap()
+        val value = TACZGunPropertyResolver.attachmentDataFor(snapshot, id, exclusive)
+            ?.modifiers?.get("silence")?.getValue() as? TACZSilenceModifierValue
+        return value?.useSilenceSound == true
+    }
+
+    /**
+     * 是否装有消音器。对齐上游 GunSoundAngerEvent.hasSilencer：
+     * 看配件 data 的 modifier 是否含 `silence` 键（不要求值能解析成对象）。
+     */
+    @JvmStatic
+    public fun hasSilencer(stack: ItemStack): Boolean {
+        val iGun = stack.item as? IGun ?: return false
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val exclusiveMap = snapshot.guns[iGun.getGunId(stack)]?.data?.exclusiveAttachments ?: emptyMap()
+        // 对齐上游 AttachmentDataUtils.getAllAttachmentData：只遍历已安装配件，不含内置配件。
+        return AttachmentType.values().asSequence()
+            .filter { type -> type != AttachmentType.NONE }
+            .map { type -> iGun.getAttachmentId(stack, type) }
+            .filter { id -> id != DefaultAssets.EMPTY_ATTACHMENT_ID }
+            .any { attachmentId ->
+                TACZGunPropertyResolver.attachmentDataFor(snapshot, attachmentId, exclusiveMap)
+                    ?.modifiers?.containsKey("silence") == true
+            }
+    }
+
     @JvmStatic
     public fun resolveNearbyFireSoundProfile(stack: ItemStack): TACZNearbyFireSoundProfile {
         val defaultDistance = LegacyConfigManager.common.defaultGunFireSoundDistance.coerceAtLeast(0)
@@ -30,13 +65,12 @@ public object TACZGunSoundRouting {
         val exclusiveMap = snapshot.guns[iGun.getGunId(stack)]?.data?.exclusiveAttachments ?: emptyMap()
 
         collectAttachmentIds(stack, iGun).forEach { attachmentId ->
-            val rawModifier = TACZGunPropertyResolver.attachmentDataFor(snapshot, attachmentId, exclusiveMap)
+            val parsed = TACZGunPropertyResolver.attachmentDataFor(snapshot, attachmentId, exclusiveMap)
                 ?.modifiers
                 ?.get("silence")
-                ?.getValue() as? JsonElement
+                ?.getValue() as? TACZSilenceModifierValue
                 ?: return@forEach
-            val parsed = parseSilenceModifier(rawModifier) ?: return@forEach
-            modifiers += parsed.distanceModifier
+            modifiers += parsed.distance
             useSilenceFlags += parsed.useSilenceSound
         }
 
@@ -62,24 +96,4 @@ public object TACZGunSoundRouting {
             }
         return result
     }
-
-    private fun parseSilenceModifier(element: JsonElement): TACZParsedSilenceModifier? {
-        val jsonObject = element.takeIf(JsonElement::isJsonObject)?.asJsonObject ?: return null
-        val distanceModifier = jsonObject.parseDistanceModifier()
-        val useSilenceSound = jsonObject.get("use_silence_sound")?.takeIf { !it.isJsonNull }?.asBoolean ?: false
-        return TACZParsedSilenceModifier(distanceModifier = distanceModifier, useSilenceSound = useSilenceSound)
-    }
-
-    private fun JsonObject.parseDistanceModifier(): Modifier {
-        get("distance")
-            ?.takeIf { !it.isJsonNull }
-            ?.let { return TACZJson.GSON.fromJson(it, Modifier::class.java) }
-        val addend = get("distance_addend")?.takeIf { !it.isJsonNull }?.asDouble ?: 0.0
-        return Modifier(addend = addend)
-    }
 }
-
-private data class TACZParsedSilenceModifier(
-    val distanceModifier: Modifier,
-    val useSilenceSound: Boolean,
-)

@@ -50,7 +50,7 @@ public class ClientMessageUnloadAttachment() : IMessage, IMessageHandler<ClientM
             // 先卸除（内部再次校验锁），卸除成功后再返还配件：
             // 「返还」与「卸除」是同一次成功操作的原子提交，失败时背包与枪械均不变，杜绝锁定枪反复复制配件
             val unloadResult = LegacyGunRefitRuntime.unloadAttachment(gunStack, message.attachmentType) ?: return@addScheduledTask
-            if (!player.capabilities.isCreativeMode) {
+            if (!player.capabilities.isCreativeMode && !unloadResult.removedAttachment.isEmpty) {
                 ItemHandlerHelper.giveItemToPlayer(player, unloadResult.removedAttachment.copy())
             }
             if (unloadResult.requiresAmmoRefund) {

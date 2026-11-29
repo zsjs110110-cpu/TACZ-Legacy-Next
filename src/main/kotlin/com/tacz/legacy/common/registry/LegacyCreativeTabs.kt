@@ -88,6 +88,11 @@ internal object LegacyCreativeTabs {
         override fun createIcon(): ItemStack = firstGunIcon("mg")
     }
 
+    /** SUP-10：上游 GunTabType 第八类 DMR（原七类漏项）。 */
+    internal val GUN_DMR: CreativeTabs = object : DynamicIconTab("tacz.guns.dmr") {
+        override fun createIcon(): ItemStack = firstGunIcon("dmr")
+    }
+
     internal val DECORATION: CreativeTabs = OTHER
 
     private val gunTabsByType: LinkedHashMap<String, CreativeTabs> = linkedMapOf(
@@ -98,6 +103,7 @@ internal object LegacyCreativeTabs {
         "smg" to GUN_SMG,
         "rpg" to GUN_RPG,
         "mg" to GUN_MG,
+        "dmr" to GUN_DMR,
     )
 
     private val attachmentTabsByType: LinkedHashMap<AttachmentType, CreativeTabs> = linkedMapOf(
@@ -118,6 +124,7 @@ internal object LegacyCreativeTabs {
         GUN_SMG,
         GUN_RPG,
         GUN_MG,
+        GUN_DMR,
     )
 
     internal val attachmentCategoryTabs: Array<CreativeTabs> = arrayOf(
@@ -154,6 +161,8 @@ internal object LegacyCreativeTabs {
         } else {
             ItemStack(LegacyItems.MODERN_KINETIC_GUN).apply {
                 LegacyItems.MODERN_KINETIC_GUN.setGunId(this, gun.id)
+                // DATA-13：新枪预装 builtin_attachments.default_attached（上游 creative 创建路径）。
+                LegacyItems.MODERN_KINETIC_GUN.installDefaultAttachments(this)
             }
         }
     }

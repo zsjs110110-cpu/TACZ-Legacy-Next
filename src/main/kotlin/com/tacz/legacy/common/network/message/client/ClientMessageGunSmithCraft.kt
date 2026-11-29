@@ -40,7 +40,11 @@ public class ClientMessageGunSmithCraft() : IMessage, IMessageHandler<ClientMess
             if (container.windowId != message.windowId || !container.canInteractWith(player)) {
                 return@addScheduledTask
             }
-            LegacyGunSmithingRuntime.craft(player, container.blockId, message.recipeId)
+            val crafted = LegacyGunSmithingRuntime.craft(player, container.blockId, message.recipeId)
+            // S7（§9.3）：进度 tacz:gun_recipe_crafted——工作台配方合成成功时触发。
+            if (crafted != null) {
+                com.tacz.legacy.common.advancement.GunRecipeCraftedTrigger.get().trigger(player, message.recipeId)
+            }
         }
         return null
     }

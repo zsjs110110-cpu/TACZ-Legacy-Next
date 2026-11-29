@@ -166,4 +166,32 @@ class HeatCoolingFormulaTest {
         heat = (heat + heatPerShot).coerceAtMost(heatMax)
         assertEquals("Heat should be capped at heatMax", 100f, heat, 0.001f)
     }
+
+    @Test
+    fun `inventory cooling subtracts a fixed amount and releases lock at zero`() {
+        val cooling = 0.4f
+        var heat = 1.0f
+        var locked = true
+
+        repeat(10) {
+            if (heat > 0f) {
+                heat = (heat - cooling).coerceAtLeast(0f)
+            }
+            if (heat <= 0f) {
+                locked = false
+            }
+        }
+
+        assertEquals("Inventory cooling should clamp at zero", 0f, heat, 0.001f)
+        assertFalse("Overheat lock should release once heat reaches zero", locked)
+    }
+
+    @Test
+    fun `inventory cooling disabled for non-positive or non-finite values`() {
+        for (cooling in floatArrayOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            val enabled = cooling.isFinite() && cooling > 0f
+            assertFalse("Cooling=$cooling should be disabled", enabled)
+        }
+        assertTrue("Positive finite cooling should be enabled", 0.25f.isFinite() && 0.25f > 0f)
+    }
 }

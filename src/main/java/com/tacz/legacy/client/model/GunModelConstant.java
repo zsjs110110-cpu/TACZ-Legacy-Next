@@ -40,6 +40,8 @@ public final class GunModelConstant {
     public static final String SHELL_ORIGIN_NODE_PREFIX = "shell_";
     /** 枪口火焰定位组 */
     public static final String MUZZLE_FLASH_ORIGIN_NODE = "muzzle_flash";
+    /** CL01：测距仪弹道预测准星定位组（上游 rangefinder_impact_prediction_pos） */
+    public static final String RANGEFINDER_IMPACT_PREDICTION_NODE = "rangefinder_impact_prediction_pos";
     /** 第一人称左手手臂组 */
     public static final String LEFTHAND_POS_NODE = "lefthand_pos";
     /** 第一人称右手手臂组 */

@@ -3,11 +3,14 @@ package com.tacz.legacy.mixin.minecraft.client;
 import com.tacz.legacy.api.client.other.KeepingItemRenderer;
 import com.tacz.legacy.api.item.IGun;
 import com.tacz.legacy.client.event.FirstPersonFovHooks;
+import com.tacz.legacy.client.input.LegacyAimSensitivity;
 import com.tacz.legacy.client.renderer.other.GunHurtBobTweak;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.renderer.EntityRenderer;
+import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.math.MathHelper;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -26,6 +29,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(EntityRenderer.class)
 public abstract class EntityRendererMixin {
+    /** RENEW smoke requires the exact world camera, including roll/bob and eye offset. */
+    @Inject(method = "orientCamera", at = @At("RETURN"))
+    private void tacz$captureRenewWorldCamera(float partialTicks, CallbackInfo ci) {
+        com.tacz.legacy.client.particle.RenewCameraSnapshot.capture(partialTicks);
+    }
     @Shadow
     private void applyBobbing(float partialTicks) {
     }
@@ -68,6 +76,16 @@ public abstract class EntityRendererMixin {
         cir.setReturnValue(resolved);
     }
 
+    /** Scale the final mouse deltas after vanilla smooth-camera and mouse inversion handling. */
+    @Redirect(
+            method = "updateCameraAndRender",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/entity/EntityPlayerSP;turn(FF)V")
+    )
+    private void tacz$applyAimSensitivity(EntityPlayerSP player, float yaw, float pitch) {
+        float multiplier = LegacyAimSensitivity.multiplierFor(player, Minecraft.getMinecraft().gameSettings.fovSetting);
+        player.turn(yaw * multiplier, pitch * multiplier);
+    }
+
     /**
      * 抑制原版的受伤晃动（L1/D-01），随后由 CameraSetup 事件按枪包倍率重新叠加。
      *
@@ -94,7 +112,28 @@ public abstract class EntityRendererMixin {
         // 只有"被枪击中"的受伤才由本模组接管；摔落、近战等保持原版晃动
         if (GunHurtBobTweak.isActive()) {
             ci.cancel();
+            return;
         }
+        // DATA-16：持枪第一人称的原版受伤倾斜按 GunHurtBobMultiplier 缩放（上游默认 0.1）。
+        // 1.12 客户端 attackedAtYaw 恒为 0，原版三旋转退化为绕 Z 的单轴倾斜，这里按缩放重放。
+        if (mc.gameSettings.thirdPersonView != 0) {
+            return;
+        }
+        if (!(player.getHeldItemMainhand().getItem() instanceof IGun)) {
+            return;
+        }
+        ci.cancel();
+        float multiplier = GunHurtBobTweak.vanillaTiltMultiplier();
+        if (multiplier <= 0.0F || player.maxHurtTime <= 0) {
+            return;
+        }
+        float progress = (float) player.hurtTime - partialTicks;
+        if (progress < 0.0F) {
+            return;
+        }
+        progress /= (float) player.maxHurtTime;
+        float tilt = MathHelper.sin(progress * progress * progress * progress * (float) Math.PI);
+        GlStateManager.rotate(-tilt * 14.0F * multiplier, 0.0F, 0.0F, 1.0F);
     }
 
     private boolean tacz$shouldSkipHandBobbing() {

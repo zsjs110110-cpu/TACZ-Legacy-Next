@@ -18,6 +18,7 @@ import com.tacz.legacy.client.resource.pojo.display.gun.AmmoCountStyle;
 import com.tacz.legacy.client.resource.pojo.display.gun.GunDisplay;
 import com.tacz.legacy.client.resource.pojo.display.gun.GunLod;
 import com.tacz.legacy.client.resource.pojo.display.LaserConfig;
+import com.tacz.legacy.client.resource.pojo.display.SoundData;
 import com.tacz.legacy.client.resource.pojo.display.gun.ShellEjection;
 import com.tacz.legacy.client.resource.pojo.display.gun.GunTransform;
 import com.tacz.legacy.client.resource.pojo.display.gun.TextShow;
@@ -27,11 +28,11 @@ import com.tacz.legacy.util.ColorHex;
 import net.minecraft.util.ResourceLocation;
 import org.apache.commons.lang3.StringUtils;
 import org.luaj.vm2.LuaTable;
-import org.luaj.vm2.lib.jse.CoerceJavaToLua;
 
 import javax.annotation.Nullable;
 import java.util.List;
 import java.util.Map;
+import com.tacz.legacy.common.resource.LuaSafeCoerce;
 
 /**
  * 经过处理和校验的枪械显示运行时数据。
@@ -45,13 +46,22 @@ public class GunDisplayInstance {
     private @Nullable LodModel lodModel;
     private @Nullable LuaAnimationStateMachine<GunAnimationStateContext> animationStateMachine;
     private @Nullable LuaTable stateMachineParam;
-    private Map<String, ResourceLocation> sounds = Maps.newHashMap();
+    private Map<String, SoundData> sounds = Maps.newHashMap();
     private @Nullable GunTransform transform;
     private @Nullable ShellEjection shellEjection;
     private ResourceLocation modelTexture;
     // 2026-10 B10：ironZoom 曾在这里再存一份，但没有任何消费者（瞄准倍率统一走
     // TACZGunPackPresentation.resolveGunIronZoom），已删除以免与 resolver 双源不一致。
     private float zoomModelFov = 70f;
+    /**
+     * CL02：常驻（腰射）状态枪模型 FOV（上游 model_fov；上游直读，本侧对齐 zoomModelFov 的
+     * min(70) 钳制保持一致——FOV>70 会把枪模拉远，与既有 B10 语义冲突）。
+     */
+    private float modelFov = 70f;
+    /** CL02：开镜定位分轴曲线（上游 ads_path）；可空=线性插值回退。 */
+    private @Nullable com.tacz.legacy.client.resource.pojo.display.gun.AdsPath adsPath;
+    /** CL02：世界/模型 FOV 开镜过渡曲线（上游 ads_fov）；可空=线性回退。 */
+    private @Nullable com.tacz.legacy.client.resource.pojo.display.gun.AdsFov adsFov;
     private boolean showCrosshair = false;
     private AmmoCountStyle ammoCountStyle = AmmoCountStyle.NORMAL;
     /**
@@ -89,6 +99,9 @@ public class GunDisplayInstance {
             instance.checkTextShow(display);
             instance.checkLaserConfig(display);
             instance.zoomModelFov = Math.min(display.getZoomModelFov(), 70f);
+            instance.modelFov = Math.min(display.getModelFov(), 70f);
+            instance.adsPath = display.getAdsPath() != null && display.getAdsPath().isValid() ? display.getAdsPath() : null;
+            instance.adsFov = display.getAdsFov();
             instance.showCrosshair = display.isShowCrosshair();
             instance.ammoCountStyle = display.getAmmoCountStyle();
             instance.enableTransparency = display.enablesTransparency();
@@ -151,6 +164,19 @@ public class GunDisplayInstance {
             if (fallbackFile == null) throw new IllegalArgumentException("animation not found: " + fallbackLocation);
             provideAnimationPrototypesIfAbsent(controller, fallbackFile);
         }
+        if (location == null && fallbackLocation == null && display.getStateMachineLocation() == null) {
+            // A display that borrows an animated model also needs that model's resting grip.
+            // Keep the borrowed clip local to static_idle so the new gun retains its own action behavior.
+            BedrockAnimationFile idleSource = assets.getSharedModelIdleAnimation(display);
+            if (idleSource != null) {
+                for (ObjectAnimation animation : Animations.createAnimationFromBedrock(idleSource)) {
+                    if ("static_idle".equals(animation.name)) {
+                        controller.providePrototypeIfAbsent(animation.name, () -> new ObjectAnimation(animation));
+                        break;
+                    }
+                }
+            }
+        }
         // Initialize state machine
         ResourceLocation smLocation = display.getStateMachineLocation();
         if (smLocation == null) {
@@ -170,7 +196,7 @@ public class GunDisplayInstance {
         if (params != null) {
             stateMachineParam = new LuaTable();
             for (Map.Entry<String, Object> entry : params.entrySet()) {
-                stateMachineParam.set(entry.getKey(), CoerceJavaToLua.coerce(entry.getValue()));
+                stateMachineParam.set(entry.getKey(), LuaSafeCoerce.coerce(entry.getValue()));
             }
         }
     }
@@ -207,11 +233,11 @@ public class GunDisplayInstance {
     }
 
     private void checkSounds(GunDisplay display) {
-        Map<String, ResourceLocation> soundMaps = display.getSounds();
+        Map<String, SoundData> soundMaps = display.getSounds();
         if (soundMaps != null && !soundMaps.isEmpty()) {
-            soundMaps.putIfAbsent(SoundManager.HEAD_HIT_SOUND, new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.HEAD_HIT_SOUND));
-            soundMaps.putIfAbsent(SoundManager.FLESH_HIT_SOUND, new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.FLESH_HIT_SOUND));
-            soundMaps.putIfAbsent(SoundManager.KILL_SOUND, new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.KILL_SOUND));
+            soundMaps.putIfAbsent(SoundManager.HEAD_HIT_SOUND, SoundData.of(new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.HEAD_HIT_SOUND)));
+            soundMaps.putIfAbsent(SoundManager.FLESH_HIT_SOUND, SoundData.of(new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.FLESH_HIT_SOUND)));
+            soundMaps.putIfAbsent(SoundManager.KILL_SOUND, SoundData.of(new ResourceLocation(TACZLegacy.MOD_ID, SoundManager.KILL_SOUND)));
             sounds.putAll(soundMaps);
         }
     }
@@ -284,12 +310,16 @@ public class GunDisplayInstance {
         return stateMachineParam;
     }
 
+    /**
+     * 按音效键取音效条目（S3.4 对齐上游 GunDisplayInstance#getSounds(String)）：
+     * 返回 null 表示该键未配置。
+     */
     @Nullable
-    public ResourceLocation getSound(String name) {
+    public SoundData getSound(String name) {
         return sounds.get(name);
     }
 
-    public Map<String, ResourceLocation> getSounds() {
+    public Map<String, SoundData> getSounds() {
         return sounds;
     }
 
@@ -309,6 +339,23 @@ public class GunDisplayInstance {
 
     public float getZoomModelFov() {
         return zoomModelFov;
+    }
+
+    /** CL02：常驻（腰射）状态枪模型 FOV。 */
+    public float getModelFov() {
+        return modelFov;
+    }
+
+    /** CL02：开镜定位分轴曲线；null=回退线性插值。 */
+    @Nullable
+    public com.tacz.legacy.client.resource.pojo.display.gun.AdsPath getAdsPath() {
+        return adsPath;
+    }
+
+    /** CL02：世界/模型 FOV 开镜过渡曲线；null=回退线性。 */
+    @Nullable
+    public com.tacz.legacy.client.resource.pojo.display.gun.AdsFov getAdsFov() {
+        return adsFov;
     }
 
     public boolean isShowCrosshair() {

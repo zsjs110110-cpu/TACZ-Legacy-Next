@@ -39,6 +39,19 @@ public abstract class MinecraftMixin {
             return false;
         }
         ItemStack stack = player.getHeldItemMainhand();
-        return !stack.isEmpty() && stack.getItem() instanceof IGun;
+        if (stack.isEmpty() || !(stack.getItem() instanceof IGun)) {
+            return false;
+        }
+        // EV-05：持枪左键点击展示柜/挂板时不能吞掉点击——上游由 LeftClickBlock 取物；
+        // 这里放行 vanilla clickMouse，后续由 PlayerInteractEvent.LeftClickBlock（HIGHEST）处理。
+        net.minecraft.util.math.RayTraceResult hit = minecraft.objectMouseOver;
+        if (hit != null && hit.typeOfHit == net.minecraft.util.math.RayTraceResult.Type.BLOCK) {
+            net.minecraft.block.Block block = minecraft.world.getBlockState(hit.getBlockPos()).getBlock();
+            if (block instanceof com.tacz.legacy.common.block.LegacyGunPegboardBlock
+                    || block instanceof com.tacz.legacy.common.block.LegacyGunDisplayCaseBlock) {
+                return false;
+            }
+        }
+        return true;
     }
 }

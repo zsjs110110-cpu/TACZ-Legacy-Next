@@ -10,6 +10,7 @@ import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
 import com.tacz.legacy.common.resource.TACZPackConvertor
 import net.minecraft.command.CommandBase
 import net.minecraft.command.CommandException
+import net.minecraft.command.EntitySelector
 import net.minecraft.command.ICommandSender
 import net.minecraft.entity.player.EntityPlayerMP
 import net.minecraft.item.ItemStack
@@ -22,16 +23,25 @@ import java.nio.file.FileAlreadyExistsException
 import java.util.Locale
 
 internal object TaczServerCommand : CommandBase() {
+    /** EV-09：对齐上游 PegboardStressCommand 的上限与槽位布局。 */
+    private const val MAX_STRESS_GUNS: Int = 16_384
+    private const val STRESS_BOARDS_PER_ROW: Int = 32
+    private val DISPLAY_STRESS_SLOTS = intArrayOf(1, 3, 9, 11)
+
+    // EV-08：上游配置命令使用 camelCase 键；这里以去下划线小写形式匹配，兼容旧 snake_case 输入。
     private val toggleNameMap: Map<String, ServerToggleKey> = mapOf(
-        "default_table_limit" to ServerToggleKey.DEFAULT_TABLE_LIMIT,
-        "server_shoot_network_check" to ServerToggleKey.SERVER_SHOOT_NETWORK_CHECK,
-        "server_shoot_cooldown_check" to ServerToggleKey.SERVER_SHOOT_COOLDOWN_CHECK,
+        "defaulttablelimit" to ServerToggleKey.DEFAULT_TABLE_LIMIT,
+        "servershootnetworkcheck" to ServerToggleKey.SERVER_SHOOT_NETWORK_CHECK,
+        "servershootcooldowncheck" to ServerToggleKey.SERVER_SHOOT_COOLDOWN_CHECK,
     )
+
+    private fun resolveToggleKey(raw: String): ServerToggleKey? =
+        toggleNameMap[raw.replace("_", "").lowercase(Locale.ROOT)]
 
     override fun getName(): String = "tacz"
 
     override fun getUsage(sender: ICommandSender): String =
-        "/tacz reload | overwrite <true|false> | config <default_table_limit|server_shoot_network_check|server_shoot_cooldown_check> <true|false> | debug <true|false> | attachment_lock [player] <true|false> | dummy [player] <amount> | hide_tooltip_part [player] <mask> | list_pack | issues [page] | convert"
+        "/tacz reload | overwrite <true|false> | config <default_table_limit|server_shoot_network_check|server_shoot_cooldown_check> <true|false> | debug <true|false> | attachment_lock [players|selector] <true|false> | dummy [players|selector] <amount> | hide_tooltip_part [players|selector] <mask> | list_pack | issues [page] | convert"
 
     override fun getRequiredPermissionLevel(): Int = 2
 
@@ -75,13 +85,16 @@ internal object TaczServerCommand : CommandBase() {
             return getListOfStringsMatchingLastWord(args, listOf("true", "false"))
         }
         if (args.size == 2 && args[0].equals("config", true)) {
-            return getListOfStringsMatchingLastWord(args, toggleNameMap.keys)
+            return getListOfStringsMatchingLastWord(
+                args,
+                listOf("defaultTableLimit", "serverShootNetworkCheck", "serverShootCooldownCheck"),
+            )
         }
         if (args.size == 3 && args[0].equals("config", true)) {
             return getListOfStringsMatchingLastWord(args, listOf("true", "false"))
         }
         if (args.size == 2 && (args[0].equals("attachment_lock", true) || args[0].equals("dummy", true) || args[0].equals("hide_tooltip_part", true))) {
-            return getListOfStringsMatchingLastWord(args, server.onlinePlayerNames.toList())
+            return getListOfStringsMatchingLastWord(args, server.onlinePlayerNames.toList() + listOf("@a", "@p", "@r"))
         }
         if (args.size == 3 && args[0].equals("attachment_lock", true)) {
             return getListOfStringsMatchingLastWord(args, listOf("true", "false"))
@@ -133,7 +146,7 @@ internal object TaczServerCommand : CommandBase() {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
         }
-        val key = toggleNameMap[args[1].lowercase(Locale.ROOT)]
+        val key = resolveToggleKey(args[1])
         if (key == null) {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
@@ -148,44 +161,134 @@ internal object TaczServerCommand : CommandBase() {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
         }
+        if (args[1].equals("pegboard", ignoreCase = true)) {
+            handlePegboardStress(sender, args)
+            return
+        }
         TaczDebugState.enabled = parseBoolean(args[1])
         sender.sendMessage(TextComponentString("[TACZ] debug ${if (TaczDebugState.enabled) "enabled" else "disabled"}."))
     }
 
+    /**
+     * EV-09：对齐上游 `PegboardStressCommand`——批量放置挂板并填充枪械展示槽，
+     * 用于验证挂板多块/多枪渲染与槽位索引。用法：
+     * `/tacz debug pegboard <count> [same|different] [<x> <y> <z>]`
+     */
+    private fun handlePegboardStress(sender: ICommandSender, args: Array<String>): Unit {
+        if (args.size < 3) {
+            sender.sendMessage(TextComponentString("usage: /tacz debug pegboard <count> [same|different] [x y z]"))
+            return
+        }
+        val requested = parseInt(args[2], 1).coerceIn(1, MAX_STRESS_GUNS)
+        val same = !args.getOrNull(3).equals("different", ignoreCase = true)
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val guns = com.tacz.legacy.common.resource.TACZGunPackPresentation.sortedGuns(snapshot).map { gun ->
+            val stack = ItemStack(com.tacz.legacy.common.item.LegacyItems.MODERN_KINETIC_GUN)
+            com.tacz.legacy.common.item.LegacyItems.MODERN_KINETIC_GUN.setGunId(stack, gun.id)
+            com.tacz.legacy.common.item.LegacyItems.MODERN_KINETIC_GUN.setCurrentAmmoCount(stack, gun.data.ammoAmount.coerceAtLeast(0))
+            stack
+        }
+        if (guns.isEmpty()) {
+            sender.sendMessage(TextComponentString("[TACZ] pegboard stress: no gun loaded."))
+            return
+        }
+        val player = sender.commandSenderEntity as? EntityPlayerMP
+        val world = player?.world ?: serverOrNull(sender)?.getWorld(0)
+        if (world == null) {
+            sender.sendMessage(TextComponentString("[TACZ] pegboard stress: no world."))
+            return
+        }
+        val forward = player?.horizontalFacing ?: net.minecraft.util.EnumFacing.NORTH
+        val right = forward.rotateY()
+        val boardCount = (requested + DISPLAY_STRESS_SLOTS.size - 1) / DISPLAY_STRESS_SLOTS.size
+        val columns = minOf(STRESS_BOARDS_PER_ROW, boardCount)
+        var origin = (player?.position ?: sender.position).offset(forward, 4).up()
+            .offset(right, -(columns - 1) / 2)
+        if (args.size >= 7) {
+            origin = BlockPos(parseInt(args[4], origin.x), parseInt(args[5], origin.y), parseInt(args[6], origin.z))
+        }
+        val positions = ArrayList<BlockPos>(boardCount)
+        for (i in 0 until boardCount) {
+            val pos = origin.offset(right, i % columns).up(i / columns)
+            if (pos.y < 0 || pos.y >= 256 || !world.isBlockLoaded(pos) || !world.isAirBlock(pos)) {
+                sender.sendMessage(TextComponentString("[TACZ] pegboard stress: blocked at ${pos.x},${pos.y},${pos.z}."))
+                return
+            }
+            positions += pos
+        }
+        val state = com.tacz.legacy.common.block.LegacyBlocks.GUN_PEGBOARD.defaultState
+            .withProperty(com.tacz.legacy.common.block.LegacyGunPegboardBlock.FACING, forward)
+        var placed = 0
+        for (board in 0 until boardCount) {
+            val pos = positions[board]
+            if (!world.setBlockState(pos, state, 3)) {
+                sender.sendMessage(TextComponentString("[TACZ] pegboard stress: failed at ${pos.x},${pos.y},${pos.z}, placed=$placed."))
+                return
+            }
+            val pegboard = world.getTileEntity(pos) as? com.tacz.legacy.common.block.entity.GunPegboardTileEntity
+            if (pegboard == null) {
+                sender.sendMessage(TextComponentString("[TACZ] pegboard stress: no tile entity at ${pos.x},${pos.y},${pos.z}, placed=$placed."))
+                return
+            }
+            val slots = minOf(DISPLAY_STRESS_SLOTS.size, requested - placed)
+            for (slot in 0 until slots) {
+                val gunStack = guns[if (same) 0 else (placed + slot) % guns.size]
+                if (!pegboard.setItem(DISPLAY_STRESS_SLOTS[slot], gunStack.copy())) {
+                    sender.sendMessage(TextComponentString("[TACZ] pegboard stress: slot ${DISPLAY_STRESS_SLOTS[slot]} rejected at ${pos.x},${pos.y},${pos.z}, placed=$placed."))
+                    return
+                }
+            }
+            placed += slots
+        }
+        val distinct = if (same) 1 else minOf(requested, guns.size)
+        sender.sendMessage(
+            TextComponentString(
+                "[TACZ] pegboard stress: placed=$placed boards=$boardCount distinct=$distinct origin=${origin.x},${origin.y},${origin.z}"
+            )
+        )
+    }
+
+    private fun serverOrNull(sender: ICommandSender): MinecraftServer? =
+        try {
+            sender.server
+        } catch (_: Throwable) {
+            null
+        }
+
     private fun handleAttachmentLock(server: MinecraftServer, sender: ICommandSender, args: Array<String>): Unit {
-        val (player, valueIndex) = resolvePlayer(server, sender, args, defaultValueIndex = 1)
+        val (players, valueIndex) = resolveTargets(sender, args, defaultValueIndex = 1)
         if (args.size <= valueIndex) {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
         }
         val locked = parseBoolean(args[valueIndex])
-        withHeldGun(player, sender) { gunStack, gun ->
+        applyToHeldGuns(players, sender) { player, gunStack, gun ->
             gun.setAttachmentLock(gunStack, locked)
             sender.sendMessage(TextComponentString("[TACZ] set attachment lock=${locked} for ${player.name}."))
         }
     }
 
     private fun handleDummyAmmo(server: MinecraftServer, sender: ICommandSender, args: Array<String>): Unit {
-        val (player, valueIndex) = resolvePlayer(server, sender, args, defaultValueIndex = 1)
+        val (players, valueIndex) = resolveTargets(sender, args, defaultValueIndex = 1)
         if (args.size <= valueIndex) {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
         }
         val amount = parseInt(args[valueIndex], 0)
-        withHeldGun(player, sender) { gunStack, gun ->
+        applyToHeldGuns(players, sender) { player, gunStack, gun ->
             gun.setDummyAmmoAmount(gunStack, amount)
             sender.sendMessage(TextComponentString("[TACZ] set dummy ammo=${amount} for ${player.name}."))
         }
     }
 
     private fun handleHideTooltipPart(server: MinecraftServer, sender: ICommandSender, args: Array<String>): Unit {
-        val (player, valueIndex) = resolvePlayer(server, sender, args, defaultValueIndex = 1)
+        val (players, valueIndex) = resolveTargets(sender, args, defaultValueIndex = 1)
         if (args.size <= valueIndex) {
             sender.sendMessage(TextComponentString(getUsage(sender)))
             return
         }
         val mask = parseInt(args[valueIndex], 0)
-        withHeldGun(player, sender) { gunStack, _ ->
+        applyToHeldGuns(players, sender) { player, gunStack, _ ->
             GunTooltipPart.setHideFlags(gunStack, mask)
             sender.sendMessage(TextComponentString("[TACZ] set tooltip mask=${mask} for ${player.name}."))
         }
@@ -357,31 +460,45 @@ internal object TaczServerCommand : CommandBase() {
         }
     }
 
-    private fun resolvePlayer(
-        server: MinecraftServer,
+    /**
+     * EV-07：目标参数对齐上游 EntityArgument.entities()——名字或多实体选择器（@a/@p/@r/@e），
+     * 省略时默认命令发送者本人；返回解析出的玩家列表与值参数下标。
+     */
+    private fun resolveTargets(
         sender: ICommandSender,
         args: Array<String>,
         defaultValueIndex: Int,
-    ): Pair<EntityPlayerMP, Int> {
+    ): Pair<List<EntityPlayerMP>, Int> {
         if (args.size >= defaultValueIndex + 2) {
-            return getPlayer(server, sender, args[1]) to (defaultValueIndex + 1)
+            val players = EntitySelector.getPlayers(sender, args[1])
+            if (players.isEmpty()) {
+                throw CommandException("commands.generic.player.notFound", args[1])
+            }
+            return players to (defaultValueIndex + 1)
         }
         val commandPlayer = sender.commandSenderEntity as? EntityPlayerMP
             ?: throw CommandException("commands.generic.player.unspecified")
-        return commandPlayer to defaultValueIndex
+        return listOf(commandPlayer) to defaultValueIndex
     }
 
-    private fun withHeldGun(
-        player: EntityPlayerMP,
+    private fun applyToHeldGuns(
+        players: List<EntityPlayerMP>,
         sender: ICommandSender,
-        operation: (ItemStack, com.tacz.legacy.api.item.IGun) -> Unit,
-    ): Unit {
-        val stack = player.heldItemMainhand
-        val gun = com.tacz.legacy.api.item.IGun.getIGunOrNull(stack)
-        if (stack.isEmpty || gun == null) {
-            sender.sendMessage(TextComponentString("[TACZ] ${player.name} is not holding a TACZ gun."))
-            return
+        operation: (EntityPlayerMP, ItemStack, com.tacz.legacy.api.item.IGun) -> Unit,
+    ): Int {
+        var applied = 0
+        for (player in players) {
+            val stack = player.heldItemMainhand
+            val gun = com.tacz.legacy.api.item.IGun.getIGunOrNull(stack) ?: continue
+            if (stack.isEmpty) {
+                continue
+            }
+            operation(player, stack, gun)
+            applied++
         }
-        operation(stack, gun)
+        if (applied == 0) {
+            sender.sendMessage(TextComponentString("[TACZ] no target is holding a TACZ gun."))
+        }
+        return applied
     }
 }

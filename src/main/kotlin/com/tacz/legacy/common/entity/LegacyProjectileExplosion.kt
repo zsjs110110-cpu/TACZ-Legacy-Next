@@ -117,6 +117,10 @@ internal class LegacyProjectileExplosion(
             if (entity.isImmuneToExplosions) {
                 continue
             }
+            // 施工图 S2.4：伤害忽略列表同样保护实体免受弹药爆炸伤害与击退。
+            if (LegacyAmmoRules.isBulletDamageIgnored(entity)) {
+                continue
+            }
             val distanceRatio = if (doubledRadius <= 0.0f) {
                 0.0
             } else {

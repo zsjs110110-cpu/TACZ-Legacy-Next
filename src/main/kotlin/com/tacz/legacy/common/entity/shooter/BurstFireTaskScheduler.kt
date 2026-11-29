@@ -10,7 +10,7 @@ import java.util.function.BooleanSupplier
  */
 internal object BurstFireTaskScheduler {
     @Volatile
-    internal var currentTimeProvider: () -> Long = System::currentTimeMillis
+    internal var currentTimeProvider: () -> Long = com.tacz.legacy.common.foundation.LegacyGunClock::serverNowMillisOrWall
 
     private val tasks: MutableList<CycleTask> = mutableListOf()
 
@@ -69,7 +69,7 @@ internal object BurstFireTaskScheduler {
     @Synchronized
     internal fun resetForTests() {
         tasks.clear()
-        currentTimeProvider = System::currentTimeMillis
+        currentTimeProvider = com.tacz.legacy.common.foundation.LegacyGunClock::serverNowMillisOrWall
     }
 
     private class CycleTask(

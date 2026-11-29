@@ -1,0 +1,56 @@
+{
+  "parent": "tacz:ammo_reserve",
+  "display": {
+    "icon": {
+      "item": "tacz:ammo_storage_diamond"
+    },
+    "title": {
+      "translate": "advancement.tacz.bigger_ammo_reserve.title"
+    },
+    "description": {
+      "translate": "advancement.tacz.bigger_ammo_reserve.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true
+  },
+  "criteria": {
+    "obtain": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:ammo_storage"
+          }
+        ]
+      }
+    },
+    "obtain_ammo_storage_gold": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:ammo_storage_gold"
+          }
+        ]
+      }
+    },
+    "obtain_ammo_storage_diamond": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:ammo_storage_diamond"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "obtain",
+      "obtain_ammo_storage_gold",
+      "obtain_ammo_storage_diamond"
+    ]
+  ]
+}

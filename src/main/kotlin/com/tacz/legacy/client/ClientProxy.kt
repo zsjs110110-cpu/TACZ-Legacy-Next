@@ -11,9 +11,16 @@ import com.tacz.legacy.client.event.TACZCameraRecoilHandler
 import com.tacz.legacy.client.foundation.FocusedSmokeClientHooks
 import com.tacz.legacy.client.gui.GunSmithTableScreen
 import com.tacz.legacy.client.input.LegacyKeyBindings
+import com.tacz.legacy.client.renderer.block.GunPegboardTileEntityRenderer
+import com.tacz.legacy.client.renderer.block.StatueTileEntityRenderer
+import com.tacz.legacy.client.renderer.block.TargetTileEntityRenderer
+import com.tacz.legacy.common.block.entity.GunPegboardTileEntity
+import com.tacz.legacy.common.block.entity.StatueTileEntity
+import com.tacz.legacy.common.block.entity.TargetTileEntity
 import com.tacz.legacy.client.renderer.block.GunSmithTableTileEntityRenderer
 import com.tacz.legacy.client.renderer.bloom.TACZBloomBridge
 import com.tacz.legacy.client.renderer.entity.RenderKineticBullet
+import com.tacz.legacy.client.renderer.entity.TargetMinecartRenderer
 import com.tacz.legacy.client.renderer.item.TACZAmmoBoxItemRenderer
 import com.tacz.legacy.client.renderer.item.TACZAmmoItemRenderer
 import com.tacz.legacy.client.renderer.item.TACZAttachmentItemRenderer
@@ -45,21 +52,35 @@ internal class ClientProxy : CommonProxy() {
         MinecraftForge.EVENT_BUS.register(ClientConfigEventHandler)
         MinecraftForge.EVENT_BUS.register(TACZClientAudioHooks)
         MinecraftForge.EVENT_BUS.register(LegacyClientHitMarkHandler)
+        // CL12：客户端 GunFireEvent（含远端）→ 按实体第三人称开火时间戳 + 渲染期实体上下文
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.event.LegacyClientFireFxHandler())
+        // 施工图 S0：修饰键边沿采样必须在输入消费方之前注册，保证同 tick 可消费。
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.input.LegacyModifiedKeys)
         MinecraftForge.EVENT_BUS.register(LegacyClientInputEventHandler)
         MinecraftForge.EVENT_BUS.register(LegacyClientOverlayEventHandler)
+        // GUI07：空手右键展示柜的锁状态提示（40tick）+ 渲染
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.event.LegacyDisplayCaseLockHint)
         MinecraftForge.EVENT_BUS.register(FocusedSmokeClientHooks)
+        // 施工图 S0：暂停感知时基、修饰键边沿采样、点射 tick 队列（替代墙钟调度器）。
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.foundation.LegacyGunClockHooks)
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.foundation.LegacyFrameProbe)
+        com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.register()
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.renderer.other.LegacyHumanoidOffhandRender)
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.gameplay.LegacyClientShootCoordinator)
         // RefitTransform also uses @JvmStatic handlers on a Kotlin object.
         MinecraftForge.EVENT_BUS.register(RefitTransform::class.java)
         // FirstPersonRenderGunEvent uses @JvmStatic handlers on a Kotlin object.
         // Forge 1.12 only scans static subscribers when registering the class itself.
         MinecraftForge.EVENT_BUS.register(FirstPersonRenderGunEvent::class.java)
         MinecraftForge.EVENT_BUS.register(TACZCameraRecoilHandler::class.java)
+        // S6 创造侧栏：Forge GuiScreen 事件（实例 handler，同 LegacyScopeLensRenderer 先例）。
+        MinecraftForge.EVENT_BUS.register(com.tacz.legacy.client.gui.LegacyCreativePackSidebar)
         // 兼容层 ③ C2：断开连接时清空远程枪包与未完成的分片，
         // 否则跨会话残留会让客户端静默拼出错误数据、或让远程包永久接管本地同名目录。
         MinecraftForge.EVENT_BUS.register(object {
             @net.minecraftforge.fml.common.eventhandler.SubscribeEvent
             fun onDisconnect(event: net.minecraftforge.fml.common.network.FMLNetworkEvent.ClientDisconnectionFromServerEvent) {
-                com.tacz.legacy.common.network.message.event.GunPackSyncAssembler.reset()
+                com.tacz.legacy.common.network.message.event.ServerMessageSyncGunPack.clearPendingSync()
                 val hadRemotePacks = com.tacz.legacy.common.resource.TACZRemotePackStore.snapshot().isNotEmpty()
                 com.tacz.legacy.common.resource.TACZRemotePackStore.clear()
                 if (!hadRemotePacks) {
@@ -88,11 +109,47 @@ internal class ClientProxy : CommonProxy() {
             EntityKineticBullet::class.java,
             IRenderFactory { manager -> RenderKineticBullet(manager) },
         )
+        RenderingRegistry.registerEntityRenderingHandler(
+            com.tacz.legacy.common.entity.TargetMinecartEntity::class.java,
+            IRenderFactory { manager -> TargetMinecartRenderer(manager) },
+        )
+        // S7 换包工程：展示柜连接渲染（blockstates 指向 tacz:block/gun_display_case 的自定义模型）。
+        net.minecraftforge.client.model.ModelLoaderRegistry.registerLoader(
+            com.tacz.legacy.client.renderer.model.LegacyDisplayCaseConnection.Loader(),
+        )
+        // S6 F17：挂板染色模型（正常/dyed 双模型按 unlisted COLOR 切换）。
+        net.minecraftforge.client.model.ModelLoaderRegistry.registerLoader(
+            com.tacz.legacy.client.renderer.model.LegacyPegboardDyeModel.Loader(),
+        )
     }
 
     override fun init(): Unit {
         super.init()
+        // 字符串反射读 gameSettings.language 在生产 SRG 名下必失败；客户端用编译期映射的直读安装 resolver。
+        com.tacz.legacy.common.resource.TACZGunPackPresentation.setClientLanguageCodeResolver {
+            net.minecraft.client.Minecraft.getMinecraft().gameSettings.language
+        }
         LegacyKeyBindings.registerAll()
+        // S6 F17：挂板染色 tint（dyed 模型 faces tintindex:0 按 unlisted COLOR 上色；未染色返回白色恒等乘）。
+        net.minecraft.client.Minecraft.getMinecraft().blockColors.registerBlockColorHandler(
+            { state, _, _, tintIndex ->
+                if (tintIndex != 0) {
+                    return@registerBlockColorHandler -1
+                }
+                val extended = state as? net.minecraftforge.common.property.IExtendedBlockState
+                val color = extended?.getValue(com.tacz.legacy.common.block.LegacyGunPegboardBlock.PEGBOARD_COLOR) ?: -1
+                if (color >= 0) color else 0xFFFFFF
+            },
+            com.tacz.legacy.common.block.LegacyBlocks.GUN_PEGBOARD,
+            com.tacz.legacy.common.block.LegacyBlocks.GLOW_GUN_PEGBOARD,
+        )
+        // 施工图 S2.2：上游 UnloadKey = ALT+R（1.12 KeyBinding 无修饰键，走 S0 的边沿采样）。
+        // 跟随 RELOAD 键位，R 被改键时 ALT+新键同样生效。
+        com.tacz.legacy.client.input.LegacyModifiedKeys.register(
+            "unload",
+            com.tacz.legacy.client.input.LegacyModifiedKeys.MOD_ALT,
+            LegacyKeyBindings.RELOAD.keyCode,
+        )
         LegacyParticleFactoryRegistry.register()
 
         // Wire TEISR for gun items (requires "parent": "builtin/entity" in item model JSON)
@@ -107,6 +164,16 @@ internal class ClientProxy : CommonProxy() {
 
         // World-space TESR for gun smith table / workbench blocks
         ClientRegistry.bindTileEntitySpecialRenderer(GunSmithTableTileEntity::class.java, GunSmithTableTileEntityRenderer())
+        // SUP-04：target / statue 的双格动态渲染（blockstate 只提供 particle，几何由 TESR 绘制）。
+        ClientRegistry.bindTileEntitySpecialRenderer(TargetTileEntity::class.java, TargetTileEntityRenderer())
+        ClientRegistry.bindTileEntitySpecialRenderer(StatueTileEntity::class.java, StatueTileEntityRenderer())
+        // S5.3 批次二：挂板 TESR（动态渲染，上游 SBM mesh 缓存不移植）。
+        ClientRegistry.bindTileEntitySpecialRenderer(GunPegboardTileEntity::class.java, GunPegboardTileEntityRenderer())
+        // S5.3 批次三：展示柜 TESR（同上）。
+        ClientRegistry.bindTileEntitySpecialRenderer(
+            com.tacz.legacy.common.block.entity.GunDisplayCaseTileEntity::class.java,
+            com.tacz.legacy.client.renderer.block.GunDisplayCaseTileEntityRenderer(),
+        )
         ModelRegisterer.registerAmmoBoxPropertyOverride()
 
         // Load client-side assets (models, textures) from the already-loaded gun pack snapshot
@@ -141,6 +208,10 @@ internal class ClientProxy : CommonProxy() {
     override fun createClientGuiElement(id: Int, player: EntityPlayer, world: World, pos: BlockPos): Any? {
         return when (id) {
             LegacyGuiIds.GUN_SMITH_TABLE -> GunSmithTableScreen(GunSmithTableContainer(player.inventory, world, pos), player.inventory)
+            LegacyGuiIds.AMMO_STORAGE -> com.tacz.legacy.client.gui.AmmoStorageGuiScreen(
+                com.tacz.legacy.common.inventory.AmmoStorageContainer(player.inventory, null),
+                player.inventory,
+            )
             else -> null
         }
     }
@@ -232,4 +303,35 @@ private class TACZFolderResourcePack(
         serializer: net.minecraft.client.resources.data.MetadataSerializer,
         sectionName: String,
     ): T? = null
+
+    // 1.12 vanilla Locale 只读 .lang，枪包语言文件是 1.20 的 .json；按需合成等价 .lang 供 I18n/JEI 使用。
+    override fun resourceExists(location: net.minecraft.util.ResourceLocation): Boolean =
+        super.resourceExists(location) || langJsonSibling(assetsPath(location)) != null
+
+    override fun getInputStream(location: net.minecraft.util.ResourceLocation): java.io.InputStream {
+        try {
+            return super.getInputStream(location)
+        } catch (e: java.io.FileNotFoundException) {
+            val json = langJsonSibling(assetsPath(location)) ?: throw e
+            val obj = com.google.gson.JsonParser().parse(json.readText(Charsets.UTF_8)).asJsonObject
+            val sb = StringBuilder()
+            for ((key, value) in obj.entrySet()) {
+                if (value.isJsonPrimitive) {
+                    sb.append(key).append('=').append(value.asString).append('\n')
+                }
+            }
+            return java.io.ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    private fun assetsPath(location: net.minecraft.util.ResourceLocation): String =
+        "assets/${location.namespace}/${location.path}"
+
+    private fun langJsonSibling(name: String): java.io.File? {
+        if (!name.startsWith("assets/") || !name.endsWith(".lang")) {
+            return null
+        }
+        val file = java.io.File(packDir, name.removeSuffix(".lang") + ".json")
+        return if (file.isFile) file else null
+    }
 }

@@ -284,3 +284,5 @@ tacz.refit.rejected.incompatible=Refit failed: this attachment does not fit
 tacz.refit.rejected.unknown=Refit failed
 commands.tacz.reload.loot_needs_world_reload=Loot injection changes only apply after the world (loot tables) is reloaded.
 tacz.refit.rejected.locked=Refit failed: the attachment slot is locked
+gui.tacz.creative_pack_filter.scroll_previous=向上滾動包列表
+gui.tacz.creative_pack_filter.scroll_next=向下滾動包列表

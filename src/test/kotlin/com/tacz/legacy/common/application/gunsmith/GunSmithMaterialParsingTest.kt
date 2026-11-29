@@ -140,6 +140,24 @@ public class GunSmithMaterialParsingTest {
     }
 
     @Test
+    public fun invalidMaterialFailsTheWholeRecipe() {
+        // DATA-01：上游 GunSmithTableIngredientSerializer 对非 object/缺 item 抛错（整条配方拒绝）。
+        // 旧实现 mapNotNull 静默丢掉坏材料，配方以缺料状态注册（少交材料即可合成）。
+        val notObject = parse(partialNbtRecipe(""""minecraft:obsidian""""))
+        assertEquals("材料不是对象时整条配方应当被拒绝", null, notObject)
+
+        val missingItem = parse(partialNbtRecipe("""{"count": 2}"""))
+        assertEquals("材料缺 item 键时整条配方应当被拒绝", null, missingItem)
+    }
+
+    @Test
+    public fun mixedBadMaterialFailsTheWholeRecipe() {
+        // 一条好材料+一条坏材料：不能只丢坏的那条（配方材料表缺项=作弊）
+        val recipe = parse(partialNbtRecipe("""{"item": "minecraft:obsidian", "count": 1}, "not-an-object""""))
+        assertEquals("混有坏材料时整条配方应当被拒绝，而不是静默丢掉坏的那条", null, recipe)
+    }
+
+    @Test
     public fun vanillaCraftingRecipeInGunPackIsSkippedNotMisparsed() {
         val recipe = parse(
             """{

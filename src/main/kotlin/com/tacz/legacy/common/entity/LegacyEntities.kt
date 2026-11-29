@@ -1,6 +1,7 @@
 package com.tacz.legacy.common.entity
 
 import com.tacz.legacy.TACZLegacy
+import com.tacz.legacy.api.event.AmmoHitBlockEvent
 import com.tacz.legacy.api.event.EntityHurtByGunEvent
 import com.tacz.legacy.api.event.EntityKillByGunEvent
 import com.tacz.legacy.client.particle.LegacyBulletClientEffects
@@ -16,16 +17,12 @@ import com.tacz.legacy.common.network.message.event.ServerMessageBulletHitBlock
 import com.tacz.legacy.common.network.message.event.ServerMessageGunHurt
 import com.tacz.legacy.common.network.message.event.ServerMessageGunKill
 import io.netty.buffer.ByteBuf
-import net.minecraft.block.BlockGlass
-import net.minecraft.block.BlockLeaves
-import net.minecraft.block.BlockPane
-import net.minecraft.block.BlockStainedGlass
-import net.minecraft.block.material.Material
 import net.minecraft.block.state.IBlockState
 import net.minecraft.entity.Entity
 import net.minecraft.entity.EntityList
 import net.minecraft.entity.EntityLivingBase
 import net.minecraft.entity.item.EntityMinecartEmpty
+import net.minecraft.entity.player.EntityPlayer
 import net.minecraft.entity.player.EntityPlayerMP
 import net.minecraft.item.ItemStack
 import net.minecraft.entity.projectile.EntityThrowable
@@ -56,6 +53,7 @@ import net.minecraftforge.fml.common.network.ByteBufUtils
 import net.minecraftforge.fml.relauncher.Side
 import net.minecraftforge.fml.relauncher.SideOnly
 import net.minecraftforge.registries.IForgeRegistry
+import com.tacz.legacy.common.advancement.TargetHitTrigger
 import org.joml.Vector3d
 import org.joml.Vector3f
 import kotlin.math.max
@@ -88,6 +86,14 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
         val baseDamage: Float,
         val headShotMultiplier: Float,
         val headShot: Boolean,
+        /** Pre 事件被取消：调用方跳过爆炸，事件反馈（Post/Kill）不发。 */
+        val cancelled: Boolean = false,
+        /** Pre 改写后的消费链上下文（G4/EV-03）：字段值 = 事件改写后的最终值。 */
+        val hurtEntity: Entity? = null,
+        val attacker: EntityLivingBase? = null,
+        val gunId: ResourceLocation? = null,
+        val nonApSource: DamageSource? = null,
+        val apSource: DamageSource? = null,
     )
 
     internal companion object {
@@ -96,7 +102,8 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
     // 原 0.0075 是 1.12 vanilla EntityArrow 值，导致散布比原版小约 2.33 倍（inaccuracy=4.5 时仅 1.9° vs 原版 4.5°）。
     private const val DEFAULT_INACCURACY_SCALE = 0.017453292F
         private const val FOCUSED_SMOKE_BULLET_SPEED_MULTIPLIER_PROPERTY = "tacz.focusedSmoke.bulletSpeedMultiplier"
-        private const val BLOCK_HIT_EFFECT_RANGE = 64.0
+        internal fun shouldSendBlockHitEffect(maxDistance: Int, isShooter: Boolean, squareDistance: Double): Boolean =
+            maxDistance == 0 || isShooter || squareDistance <= maxDistance.toDouble() * maxDistance
 
         internal fun computeShotDirection(pitch: Double, yaw: Double, spreadX: Double, spreadY: Double): Vec3d {
             val direction = Vector3d(spreadX, spreadY, DEFAULT_FORWARD_COMPONENT)
@@ -108,6 +115,27 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
             }
             return Vec3d(direction.x / length, direction.y / length, direction.z / length)
         }
+
+        /**
+         * DATA-04：extra_damage 基值 × 全局倍率并钳位。
+         * 上游 `ArmorIgnoreModifier/HeadShotModifier.initCache` 在 `extra_damage` 段缺失时取 0，
+         * 所以 [extraValue] 为 null 时结果为 0（headshot 也不例外）。
+         */
+        internal fun resolveExtraDamageBase(
+            extraValue: Float?,
+            globalMultiplier: Float,
+            min: Float,
+            max: Float,
+        ): Float = ((extraValue ?: 0.0f) * globalMultiplier).coerceIn(min, max)
+
+        /** DATA-04：fire_mode 差值先乘全局倍率，再叠加到已乘过全局倍率的基值。 */
+        internal fun resolveFireModeAdjustedBase(
+            base: Float,
+            delta: Float,
+            globalMultiplier: Float,
+            min: Float,
+            max: Float,
+        ): Float = (base + delta * globalMultiplier).coerceIn(min, max)
 
         private fun resolveFocusedSmokeBulletSpeedMultiplier(): Double {
             val rawValue = System.getProperty(FOCUSED_SMOKE_BULLET_SPEED_MULTIPLIER_PROPERTY)?.toDoubleOrNull()
@@ -212,9 +240,21 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
         this.startPosZ = posZ
 
         val extraDamage = bulletData.extraDamageData
-        this.armorIgnore = ((extraDamage?.armorIgnore ?: 0.0f) * LegacyConfigManager.server.armorIgnoreBaseMultiplier.toFloat())
-            .coerceIn(0.0f, 1.0f)
-        this.headShotMultiplier = max((extraDamage?.headShotMultiplier ?: 1.0f) * LegacyConfigManager.server.headShotBaseMultiplier.toFloat(), 0.0f)
+        // DATA-04：对齐上游 ArmorIgnoreModifier/HeadShotModifier.initCache ——
+        // 基值取 extra_damage 字段（无 extra_damage 段时 headshot 为 0，不是 1.0），
+        // 乘全局 base multiplier 后再接收 fire_mode 差值（差值同样乘全局，见 applyFireModeExtraAdjust）。
+        this.armorIgnore = resolveExtraDamageBase(
+            extraDamage?.armorIgnore,
+            LegacyConfigManager.server.armorIgnoreBaseMultiplier.toFloat(),
+            0.0f,
+            1.0f,
+        )
+        this.headShotMultiplier = resolveExtraDamageBase(
+            extraDamage?.headShotMultiplier,
+            LegacyConfigManager.server.headShotBaseMultiplier.toFloat(),
+            0.0f,
+            Float.MAX_VALUE,
+        )
         this.damageAdjust.clear()
         this.damageAdjust.addAll(extraDamage?.damageAdjust.orEmpty())
         
@@ -274,9 +314,21 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
     }
 
     // 叠加 fire_mode_adjust 的 armor_ignore/head_shot_multiplier/knockback（对齐原版 GunFireModeAdjustData）
+    // DATA-04：armor_ignore/head_shot 的差值先乘全局 base multiplier 再叠加（上游 initCache 顺序）；
+    // knockback 无全局倍率（KnockbackModifier.initCache 直接相加）。
     internal fun applyFireModeExtraAdjust(armorIgnoreDelta: Float, headShotDelta: Float, knockbackDelta: Float) {
-        if (armorIgnoreDelta != 0f) armorIgnore = (armorIgnore + armorIgnoreDelta).coerceIn(0f, 1f)
-        if (headShotDelta != 0f) headShotMultiplier = (headShotMultiplier + headShotDelta).coerceAtLeast(0f)
+        if (armorIgnoreDelta != 0f) {
+            armorIgnore = resolveFireModeAdjustedBase(
+                armorIgnore, armorIgnoreDelta,
+                LegacyConfigManager.server.armorIgnoreBaseMultiplier.toFloat(), 0f, 1f,
+            )
+        }
+        if (headShotDelta != 0f) {
+            headShotMultiplier = resolveFireModeAdjustedBase(
+                headShotMultiplier, headShotDelta,
+                LegacyConfigManager.server.headShotBaseMultiplier.toFloat(), 0f, Float.MAX_VALUE,
+            )
+        }
         if (knockbackDelta != 0f) knockback = (knockback + knockbackDelta).coerceAtLeast(0f)
     }
 
@@ -362,6 +414,58 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
     internal fun applyIgniteModifier(ignite: com.tacz.legacy.common.resource.TACZIgniteValue) {
         if (ignite.igniteEntity) igniteEntity = true
         if (ignite.igniteBlock) igniteBlock = true
+    }
+
+    /**
+     * B1 / A01：枪包数据脚本的运行期属性修改（上游 EntityKineticBullet.java:179-216 +
+     * ModernKineticGunItem.modifyProperty:316-340 等价）。
+     *
+     * 上游在子弹构造器内以配件缓存值为起点逐属性调 modifyProperty（Default 修改 → lua 脚本）；
+     * 本侧等效接入点是 fire_mode / 配件 modifier 全部应用**之后**（脚本在链尾）。
+     * 每项 clamp 与上游构造器相同；脚本缺失 / 异常 / 返回 nil 时保持当前值。
+     */
+    internal fun applyScriptPropertyModification(
+        api: com.tacz.legacy.common.entity.shooter.TACZGunScriptAPI,
+        gunData: com.tacz.legacy.common.resource.GunCombatData,
+    ) {
+        val m = com.tacz.legacy.common.entity.shooter.LegacyGunPropertyModification
+        // armor_ignore clamp(0,1) / head_shot max(0) / knockback max(0)（上游 L182-184）
+        armorIgnore = m.modifyFloat(api, gunData, m.ARMOR_IGNORE, api.modifyCachedProperty(gunData, m.ARMOR_IGNORE, armorIgnore).toFloat()).coerceIn(0f, 1f)
+        headShotMultiplier = m.modifyFloat(api, gunData, m.HEADSHOT_MULTIPLIER, api.modifyCachedProperty(gunData, m.HEADSHOT_MULTIPLIER, headShotMultiplier).toFloat()).coerceAtLeast(0f)
+        knockback = m.modifyFloat(api, gunData, m.KNOCKBACK, api.modifyCachedProperty(gunData, m.KNOCKBACK, knockback).toFloat()).coerceAtLeast(0f)
+        // bullet_life：脚本单位是秒，本侧 lifespan 是 tick（上游 lifeSecond*20 → clamp(1,MAX)）
+        val lifeSecond = m.modifyFloat(api, gunData, m.BULLET_LIFE, lifespan / 20f)
+        lifespan = (lifeSecond * 20f).toInt().coerceAtLeast(1)
+        bulletGravity = m.modifyFloat(api, gunData, m.BULLET_GRAVITY, bulletGravity).coerceAtLeast(0f)
+        friction = m.modifyFloat(api, gunData, m.BULLET_FRICTION, friction).coerceAtLeast(0f)
+        // ignite 三项（上游 L193-195）
+        igniteEntity = m.modifyBoolean(api, gunData, m.IGNITE_ENTITY, igniteEntity)
+        igniteEntityTime = m.modifyInt(api, gunData, m.IGNITE_ENTITY_TIME, igniteEntityTime).coerceAtLeast(0)
+        igniteBlock = m.modifyBoolean(api, gunData, m.IGNITE_BLOCK, igniteBlock)
+        // effective_range：修正距离衰减曲线第一段（上游 L197 distanceAmount 语义）
+        if (damageAdjust.isNotEmpty()) {
+            val first = damageAdjust[0]
+            val effectiveRange = m.modifyFloat(api, gunData, m.EFFECTIVE_RANGE, api.modifyCachedProperty(gunData, m.EFFECTIVE_RANGE, first.distance).toFloat())
+            if (effectiveRange != first.distance) {
+                damageAdjust[0] = first.copy(distance = effectiveRange)
+            }
+        }
+        // pierce clamp(1,MAX)（上游 L198-199）
+        pierce = m.modifyInt(api, gunData, m.PIERCE, api.modifyCachedProperty(gunData, m.PIERCE, pierce).toInt()).coerceAtLeast(1)
+        // explosion 族：上游只有 explosionData 存在时才走这组脚本（L200-216）
+        if (hasExplosionData || hasExplosion) {
+            hasExplosion = m.modifyBoolean(api, gunData, m.EXPLODE_ENABLED, hasExplosion)
+            if (hasExplosion) {
+                explosionDamage = m.modifyFloat(api, gunData, m.EXPLOSION_DAMAGE, explosionDamage).coerceAtLeast(0f)
+                explosionRadius = m.modifyFloat(api, gunData, m.EXPLOSION_RADIUS, explosionRadius).coerceAtLeast(0f)
+                explosionKnockback = m.modifyBoolean(api, gunData, m.EXPLOSION_KNOCKBACK, explosionKnockback)
+                val delaySecond = m.modifyFloat(api, gunData, m.EXPLOSION_DELAY, explosionDelay)
+                explosionDelay = TACZExplosionAggregation.normalizeDelay(delaySecond)
+                // 配置门禁：全局关闭炸坏方块时忽略脚本打开它（上游 L214 AmmoConfig 门禁语义）
+                explosionDestroyBlock = LegacyConfigManager.common.explosiveAmmoDestroysBlock &&
+                    m.modifyBoolean(api, gunData, m.EXPLOSION_DESTROYS_BLOCK, explosionDestroyBlock)
+            }
+        }
     }
 
     internal fun shootFromRotation(shooter: Entity, pitch: Float, yaw: Float, velocity: Float, inaccuracy: Float) {
@@ -476,7 +580,10 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
                 val headShot = target is EntityLivingBase && isHeadShot(target, hitPos)
                 val feedback = applyDirectHitDamage(target, hitPos, headShot)
                 if (hasExplosion) {
-                    triggerExplosion(hitPos)
+                    // G4：Pre 取消时爆炸连带禁用（上游取消 return 在爆炸块之前）；子弹照常销毁
+                    if (!feedback.cancelled) {
+                        triggerExplosion(hitPos)
+                    }
                     emitHitFeedback(target, feedback)
                     setDead()
                     return
@@ -489,7 +596,28 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
                 val hitPos = result.hitVec ?: Vec3d(posX, posY, posZ)
                 val blockPos = result.blockPos
                 val state = world.getBlockState(blockPos)
-                (state.block as? LegacyTargetBlock)?.onBulletHit(world, blockPos, state)
+                if (MinecraftForge.EVENT_BUS.post(AmmoHitBlockEvent(world, result, state, this, gunId, ammoId, gunDisplayId))) return
+                val targetBlock = state.block as? LegacyTargetBlock
+                if (targetBlock != null) {
+                    targetBlock.onBulletHit(
+                        world,
+                        blockPos,
+                        state,
+                        hitPos,
+                        result.sideHit,
+                        getEffectiveDamage(),
+                        thrower as? EntityPlayer,
+                    )
+                    // S7（§9.3）：进度 tacz:target_hit——命中站立的标靶时按射手距离触发（上游 128 米外命中标靶）。
+                    if (state.getValue(LegacyTargetBlock.STAND)) {
+                        (thrower as? EntityPlayerMP)?.let { shooter ->
+                            TargetHitTrigger.get().trigger(
+                                shooter,
+                                hitPos.squareDistanceTo(shooter.posX, shooter.posY, shooter.posZ)
+                            )
+                        }
+                    }
+                }
                 if (hasExplosion) {
                     triggerExplosion(hitPos)
                     setDead()
@@ -500,14 +628,18 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
                     setDead()
                     return
                 }
-                TACZNetworkHandler.sendToAllAround(
-                    ServerMessageBulletHitBlock(blockPos, result.sideHit, hitPos.x, hitPos.y, hitPos.z),
-                    world.provider.dimension,
-                    hitPos.x,
-                    hitPos.y,
-                    hitPos.z,
-                    BLOCK_HIT_EFFECT_RANGE,
+                val message = ServerMessageBulletHitBlock(
+                    blockPos, result.sideHit, hitPos.x, hitPos.y, hitPos.z, ammoId, gunDisplayId, igniteBlock,
                 )
+                val maxDistance = LegacyConfigManager.server.bulletHitBlockEffectSendDistance
+                val shooter = thrower
+                for (player in world.playerEntities) {
+                    if (player is EntityPlayerMP &&
+                        shouldSendBlockHitEffect(maxDistance, player === shooter, player.getDistanceSq(hitPos.x, hitPos.y, hitPos.z))
+                    ) {
+                        TACZNetworkHandler.sendToPlayer(message, player)
+                    }
+                }
                 if (igniteBlock && thrower != null) {
                     val pos = result.blockPos.offset(result.sideHit)
                     if (world.isAirBlock(pos) && LegacyConfigManager.common.igniteBlock) {
@@ -521,17 +653,17 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
     }
 
     /**
-     * 玻璃、玻璃板、树叶等易碎方块被子弹直接击碎（受 DestroyGlass 配置控制）。
+     * DestroyBlocks 名单内的方块被子弹直接击碎（受 DestroyGlass 与硬度阈值控制）。
      * 玩家射手会触发 BreakEvent 以兼容领地保护，非玩家射手遵循 mobGriefing。
      */
     private fun tryBreakFragileBlock(blockPos: BlockPos, state: IBlockState): Boolean {
-        if (!LegacyConfigManager.common.destroyGlass) {
-            return false
-        }
-        if (!isFragileBlock(state)) {
-            return false
-        }
-        if (state.getBlockHardness(world, blockPos) < 0.0f) {
+        if (!LegacyAmmoRules.shouldDestroyBlock(
+                destroyEnabled = LegacyConfigManager.common.destroyGlass,
+                listed = LegacyAmmoBlockFilter.matches(state),
+                hardness = state.getBlockHardness(world, blockPos),
+                threshold = LegacyConfigManager.server.destroyBlockHardnessThreshold,
+            )
+        ) {
             return false
         }
         val shooter = thrower
@@ -546,14 +678,6 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
             return false
         }
         return world.destroyBlock(blockPos, false)
-    }
-
-    private fun isFragileBlock(state: IBlockState): Boolean {
-        val block = state.block
-        return block is BlockGlass ||
-            block is BlockStainedGlass ||
-            (block is BlockPane && state.material == Material.GLASS) ||
-            block is BlockLeaves
     }
 
     override fun writeEntityToNBT(compound: NBTTagCompound) {
@@ -732,12 +856,13 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
             for (entity in entitiesInRange) {
                 if (!entity.canBeCollidedWith()) continue
                 if (entity === thrower && ticksExisted < 5) continue
-                // 命中检测仍用略扩大的盒做容错，但**命中点必须用真实碰撞箱**计算。
-                // 对齐上游 EntityUtil.getHitResult：它用 HitboxHelper.getFixedBoundingBox（真实盒 + 速度补偿）
-                // 与射线求交得到 hitPos，并不做固定 inflate。
-                // 若直接把扩大盒的交点当 hitPos，该点会落在真实盒面之外 0.3 格，而爆头判定基于真实头部盒，
-                // 于是判定永远差 0.3 格失效（T13 根因，2026-10-16 由诊断日志实测确认）。
-                val testIntercept = entity.entityBoundingBox.grow(0.3).calculateIntercept(startVec, endVec) ?: continue
+                // 施工图 S2.4：伤害忽略列表；同队且禁止友伤时穿过去，不消耗穿透次数。
+                if (LegacyAmmoRules.isBulletDamageIgnored(entity)) continue
+                if (LegacyAmmoRules.isFriendlyFireBlocked(thrower, entity)) continue
+                // 命中检测用 SUP-07 延迟补偿盒（历史碰撞箱 + 速度/站姿/配置偏移），
+                // 但**命中点优先用真实碰撞箱**计算，避免固定 inflate 让爆头判定偏出 0.3 格（T13）。
+                val fixedBox = LegacyHitboxHelper.getFixedBoundingBox(entity, thrower)
+                val testIntercept = fixedBox.calculateIntercept(startVec, endVec) ?: continue
                 val hitVec = entity.entityBoundingBox.calculateIntercept(startVec, endVec)?.hitVec ?: testIntercept.hitVec
                 hitEntities += entity to hitVec
             }
@@ -764,6 +889,11 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
                 }
                 if (isDead) return
             }
+        }
+
+        // CL16：飞行弹药尾迹（客户端，位置更新前；对齐上游 tick 调用顺序）
+        if (world.isRemote) {
+            com.tacz.legacy.client.particle.LegacyAmmoFlightParticles.tick(this)
         }
 
         // ---- 位置与旋转更新 (对齐上游 tick) ----
@@ -818,36 +948,90 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
 
     private fun applyDirectHitDamage(target: Entity, hitPosition: Vec3d, headShot: Boolean): HitFeedbackResult {
         val totalDamage = resolveEffectiveDamageAt(hitPosition)
-        if (totalDamage <= 0.0f) {
-            return HitFeedbackResult(false, 0.0f, 1.0f, headShot)
+        val attacker = thrower as? EntityLivingBase
+        // 上游 createDamageSources 在 Pre 发布前构建（EntityKineticBullet L411），Pre 可整体替换
+        val defaultNonApSource = createBulletDamageSource(ignoreArmor = false, target = target)
+        val defaultApSource = createBulletDamageSource(ignoreArmor = true, target = target)
+        // G4/EV-03：Pre 在一切副作用之前发布（对齐上游 L413–417）。
+        // 取消 → 无伤害/击退/点燃/爆炸/反馈事件；穿透照常消耗（上游 tick 循环 pierce-- 不因取消豁免）。
+        val preEvent = EntityHurtByGunEvent.Pre(
+            bullet = this,
+            hurtEntity = target,
+            attacker = attacker,
+            gunId = gunId,
+            gunDisplayId = gunDisplayId,
+            baseAmount = totalDamage,
+            isHeadShot = headShot,
+            headShotMultiplier = headShotMultiplier,
+            logicalSide = Side.SERVER,
+            nonApPartDamageSource = defaultNonApSource,
+            apPartDamageSource = defaultApSource,
+        )
+        if (MinecraftForge.EVENT_BUS.post(preEvent)) {
+            return HitFeedbackResult(
+                appliedDamage = false,
+                baseDamage = 0.0f,
+                headShotMultiplier = 1.0f,
+                headShot = headShot,
+                cancelled = true,
+            )
         }
-        val headShotDamage = if (headShot) totalDamage * headShotMultiplier else totalDamage
+        // 消费 Pre 改写后的字段（对齐上游 L420–432 的刷新语义）；目标被改写为 null → 视同取消
+        val hurtEntity = preEvent.hurtEntity
+            ?: return HitFeedbackResult(false, 0.0f, 1.0f, headShot, cancelled = true)
+        val usedGunId = preEvent.gunId
+        val usedDamage = preEvent.baseAmount
+        val usedNonApSource = preEvent.nonApPartDamageSource ?: defaultNonApSource
+        val usedApSource = preEvent.apPartDamageSource ?: defaultApSource
+        val usedHeadShot = preEvent.isHeadShot
+        val usedHeadShotMultiplier = preEvent.headShotMultiplier
+        if (usedDamage <= 0.0f) {
+            // 0 伤害（Pre 改写或原值为 0）：不产生伤害/击退/点燃，但不算取消（上游 0 伤害照样走到爆炸）
+            return HitFeedbackResult(
+                appliedDamage = false,
+                baseDamage = usedDamage,
+                headShotMultiplier = if (usedHeadShot) usedHeadShotMultiplier else 1.0f,
+                headShot = usedHeadShot,
+                hurtEntity = hurtEntity,
+                attacker = preEvent.attacker,
+                gunId = usedGunId,
+                nonApSource = usedNonApSource,
+                apSource = usedApSource,
+            )
+        }
+        val headShotDamage = if (usedHeadShot) usedDamage * usedHeadShotMultiplier else usedDamage
         val damageSplit = splitDamage(headShotDamage)
-        if (target is EntityLivingBase) {
-            target.hurtResistantTime = 0
+        if (hurtEntity is EntityLivingBase) {
+            hurtEntity.hurtResistantTime = 0
         }
         var applied = false
         if (damageSplit.first > 0.0f) {
-            applied = target.attackEntityFrom(createBulletDamageSource(ignoreArmor = false, target = target), damageSplit.first) || applied
+            applied = hurtEntity.attackEntityFrom(usedNonApSource, damageSplit.first) || applied
         }
         if (damageSplit.second > 0.0f) {
-            if (target is EntityLivingBase) {
-                target.hurtResistantTime = 0
+            if (hurtEntity is EntityLivingBase) {
+                hurtEntity.hurtResistantTime = 0
             }
-            applied = target.attackEntityFrom(createBulletDamageSource(ignoreArmor = true, target = target), damageSplit.second) || applied
+            applied = hurtEntity.attackEntityFrom(usedApSource, damageSplit.second) || applied
         }
         if (applied) {
-            spawnDamageIndicator(target, headShotDamage)
+            spawnDamageIndicator(hurtEntity, headShotDamage)
         }
-        applyImpactKnockback(target)
-        if (igniteEntity && !target.world.isRemote && LegacyConfigManager.common.igniteEntity) {
-            target.setFire(igniteEntityTime)
+        applyImpactKnockback(hurtEntity)
+        if (igniteEntity && !hurtEntity.world.isRemote && LegacyConfigManager.common.igniteEntity) {
+            hurtEntity.setFire(igniteEntityTime)
         }
         return HitFeedbackResult(
             appliedDamage = applied,
-            baseDamage = totalDamage,
-            headShotMultiplier = if (headShot) headShotMultiplier else 1.0f,
-            headShot = headShot,
+            // 保持既有 Post/Kill 语义：baseAmount = 爆头乘数前基值（amount getter 单次乘 = 最终伤害）
+            baseDamage = usedDamage,
+            headShotMultiplier = if (usedHeadShot) usedHeadShotMultiplier else 1.0f,
+            headShot = usedHeadShot,
+            hurtEntity = hurtEntity,
+            attacker = preEvent.attacker,
+            gunId = usedGunId,
+            nonApSource = usedNonApSource,
+            apSource = usedApSource,
         )
     }
 
@@ -888,27 +1072,32 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
         if (!feedback.appliedDamage) {
             return
         }
-        val attacker = thrower
-        if (target is EntityLivingBase && !target.isEntityAlive) {
+        // G4/EV-03：Post/Kill 字段 = Pre 改写后的最终值（target/attacker/gunId/双源）
+        val usedTarget = feedback.hurtEntity ?: target
+        val attacker = feedback.attacker ?: thrower
+        val usedGunId = feedback.gunId ?: gunId
+        if (usedTarget is EntityLivingBase && !usedTarget.isEntityAlive) {
             MinecraftForge.EVENT_BUS.post(
                 EntityKillByGunEvent(
                     bullet = this,
-                    killedEntity = target,
+                    killedEntity = usedTarget,
                     attacker = attacker,
-                    gunId = gunId,
+                    gunId = usedGunId,
                     gunDisplayId = gunDisplayId,
                     baseDamage = feedback.baseDamage,
                     isHeadShot = feedback.headShot,
                     headShotMultiplier = feedback.headShotMultiplier,
                     logicalSide = Side.SERVER,
+                    nonApPartDamageSource = feedback.nonApSource,
+                    apPartDamageSource = feedback.apSource,
                 ),
             )
             TACZNetworkHandler.sendToDimension(
                 ServerMessageGunKill(
                     bulletId = entityId,
-                    killedEntityId = target.entityId,
+                    killedEntityId = usedTarget.entityId,
                     attackerId = attacker?.entityId ?: -1,
-                    gunId = gunId,
+                    gunId = usedGunId,
                     gunDisplayId = gunDisplayId,
                     baseDamage = feedback.baseDamage,
                     isHeadShot = feedback.headShot,
@@ -922,28 +1111,30 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
         MinecraftForge.EVENT_BUS.post(
             EntityHurtByGunEvent.Post(
                 bullet = this,
-                hurtEntity = target,
+                hurtEntity = usedTarget,
                 attacker = attacker,
-                gunId = gunId,
+                gunId = usedGunId,
                 gunDisplayId = gunDisplayId,
                 baseAmount = feedback.baseDamage,
                 isHeadShot = feedback.headShot,
                 headShotMultiplier = feedback.headShotMultiplier,
                 logicalSide = Side.SERVER,
+                nonApPartDamageSource = feedback.nonApSource,
+                apPartDamageSource = feedback.apSource,
             ),
         )
         TACZNetworkHandler.sendToDimension(
             ServerMessageGunHurt(
                 bulletId = entityId,
-                hurtEntityId = target.entityId,
+                hurtEntityId = usedTarget.entityId,
                 attackerId = attacker?.entityId ?: -1,
-                gunId = gunId,
+                gunId = usedGunId,
                 gunDisplayId = gunDisplayId,
                 baseAmount = feedback.baseDamage,
                 isHeadShot = feedback.headShot,
                 headShotMultiplier = feedback.headShotMultiplier,
                 hurtBobTweakMultiplier = com.tacz.legacy.common.resource.GunDataAccessor
-                    .getGunData(gunId)?.hurtBobTweakMultiplier ?: 0.05f,
+                    .getGunData(usedGunId)?.hurtBobTweakMultiplier ?: 0.05f,
             ),
             world.provider.dimension,
         )
@@ -1006,9 +1197,30 @@ internal class EntityKineticBullet : EntityThrowable, IEntityAdditionalSpawnData
             // 不是回落到末档伤害。末档写成 infinity 的枪两条路径一致。
             damageAdjust.firstOrNull { travelDistance < it.distance || it.distance.isInfinite() }?.damage ?: 0f
         }
-        // 顺序对齐上游 getDamage：距离曲线伤害（已含配置倍率）* 霰弹分摊 * 脚本单发倍率，最后统一抬到 0
-        return (adjustedDamage * damageModifier * shotDamageMultiplier).coerceAtLeast(0.0f)
+        // B1/A01：脚本动态伤害（上游 getDamage L547：modifyProperty(DAMAGE) 在 damageModifier 之后、
+        // shotDamageMultiplier 之前）；枪已不在射手主手/枪不匹配时保持原值（上游 L561-570 语义）。
+        val scriptModified = modifyDamageByScript(adjustedDamage * damageModifier)
+        return (scriptModified * shotDamageMultiplier).coerceAtLeast(0.0f)
     }
+
+    /**
+     * 上游 EntityKineticBullet.modifyProperty(String,...) L561-570 等价：
+     * 命中结算时实时检查射手手持枪 —— owner 是活体、手持枪 gunId 与本子弹一致才调脚本。
+     * 每次命中重建脚本 API 上下文（与上游 gunInterface.modifyProperty 实时链一致）。
+     */
+    private fun modifyDamageByScript(base: Float): Float {
+        if (world.isRemote) return base
+        val shooter = world.getEntityByID(shooterEntityId) as? EntityLivingBase ?: return base
+        val held = shooter.heldItemMainhand
+        val iGun = held.item as? com.tacz.legacy.api.item.IGun ?: return base
+        if (iGun.getGunId(held) != gunId) return base
+        val gunData = com.tacz.legacy.common.resource.GunDataAccessor.getGunData(gunId) ?: return base
+        val dataHolder = com.tacz.legacy.api.entity.IGunOperator.fromLivingEntity(shooter).getDataHolder()
+        val api = com.tacz.legacy.common.entity.shooter.TACZGunScriptAPI.create(shooter, dataHolder, held)
+        val m = com.tacz.legacy.common.entity.shooter.LegacyGunPropertyModification
+        return m.modifyFloat(api, gunData, m.DAMAGE, base)
+    }
+
 
     /**
      * 把配置项 `damage_base_multiplier` 烘进基准伤害与距离曲线各档。
@@ -1060,6 +1272,15 @@ internal class TargetMinecartEntity : EntityMinecartEmpty {
     constructor(worldIn: World) : super(worldIn)
 
     constructor(worldIn: World, x: Double, y: Double, z: Double) : super(worldIn, x, y, z)
+
+    init {
+        // 上游 TargetMinecart 的碰撞箱（0.75 x 2.4），保证靶面与头颅渲染高度一致。
+        setSize(0.75f, 2.4f)
+    }
+
+    /** 命名靶车的渲染名；渲染器据此叠加玩家头颅。 */
+    internal val profileRenderName: String?
+        get() = if (hasCustomName()) customNameTag else null
 
     /**
      * 被子弹击中时只播放受击效果，不累积矿车损坏值，否则靶车会被几发子弹直接打掉。

@@ -37,6 +37,7 @@ class ModifierConsumptionCoverageTest {
         "movement_speed" to "LivingEntitySpeedModifier（base/aim/reload 三档）",
         "pierce" to "LegacyEntities.applyAttachmentModifiers",
         "recoil" to "TACZGunPropertyResolver.resolveCameraRecoil → TACZCameraRecoilHandler",
+        "recoil_push" to "TACZGunPropertyResolver.resolveRecoilPush → TACZRecoilPush（射击推进）",
         "rpm" to "GunDataAccessor.getShootIntervalMs（服务端两条路径 + 客户端预测）",
         "silence" to "TACZGunSoundRouting（枪声距离与静音）",
         "weight_modifier" to "LivingEntitySpeedModifier（第二条 MULTIPLY_BASE modifier）",
@@ -65,11 +66,11 @@ class ModifierConsumptionCoverageTest {
 
     @Test
     fun `registry keeps the upstream modifier count`() {
-        // 上游 @SerializedName 路径对应的 16 个 modifier。
+        // 上游 @SerializedName 路径对应的 17 个 modifier（1.2.0 新增 recoil_push）。
         // 明确排除 AimInaccuracyModifier：上游自己已 @Deprecated 且未注册，不是移植遗漏。
         assertEquals(
             "注册的 modifier 数量变了：如果是有意新增，请同步上面 consumers 里的消费点登记。",
-            16,
+            17,
             TACZAttachmentModifierRegistry.registeredIds().size,
         )
     }

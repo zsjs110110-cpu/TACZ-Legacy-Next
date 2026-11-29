@@ -141,4 +141,82 @@ class GunSoundBridgeTest {
 
         assertEquals(listOf(TACZAudioRequestOrigin.SERVER_MESSAGE), origins)
     }
+
+    @Test
+    fun `sound data overload resolves volume and pitch before playback`() {
+        val played = mutableListOf<Triple<ResourceLocation, Float, Float>>()
+        GunSoundPlayManager.setPlaybackBackendForTesting(
+            GunSoundPlayManager.SoundPlaybackBackend { _, soundName, volume, pitch, _, _ ->
+                played += Triple(soundName, volume, pitch)
+                null
+            }
+        )
+
+        val gson = com.google.gson.GsonBuilder()
+            .registerTypeAdapter(
+                ResourceLocation::class.java,
+                com.google.gson.JsonDeserializer<ResourceLocation> { json, _, _ -> ResourceLocation(json.asString) },
+            )
+            .create()
+
+        // 配置了 volume/pitch：覆盖调用侧 fallback
+        val configured = gson.fromJson(
+            """{"id": "example:gun/sound/configured", "volume": 1.5, "pitch": 0.5}""",
+            com.tacz.legacy.client.resource.pojo.display.SoundData::class.java,
+        )
+        GunSoundPlayManager.playClientSound(null, configured, 0.8f, 1.0f, 16)
+        assertEquals(ResourceLocation("example", "gun/sound/configured"), played[0].first)
+        assertEquals(1.5f, played[0].second)
+        assertEquals(0.5f, played[0].third)
+
+        // 旧字符串形式：未配置 volume/pitch，沿用调用侧 fallback
+        val plain = gson.fromJson(
+            """"example:gun/sound/plain"""",
+            com.tacz.legacy.client.resource.pojo.display.SoundData::class.java,
+        )
+        GunSoundPlayManager.playClientSound(null, plain, 0.8f, 1.2f, 16)
+        assertEquals(ResourceLocation("example", "gun/sound/plain"), played[1].first)
+        assertEquals(0.8f, played[1].second)
+        assertEquals(1.2f, played[1].third)
+
+        // null SoundData：静默跳过
+        GunSoundPlayManager.playClientSound(
+            null,
+            null as com.tacz.legacy.client.resource.pojo.display.SoundData?,
+            0.8f,
+            1.0f,
+            16,
+        )
+        assertEquals(2, played.size)
+    }
+
+    @Test
+    fun `sound data random range stays within bounds during playback`() {
+        val volumes = mutableListOf<Float>()
+        val pitches = mutableListOf<Float>()
+        GunSoundPlayManager.setPlaybackBackendForTesting(
+            GunSoundPlayManager.SoundPlaybackBackend { _, _, volume, pitch, _, _ ->
+                volumes += volume
+                pitches += pitch
+                null
+            }
+        )
+
+        val gson = com.google.gson.GsonBuilder()
+            .registerTypeAdapter(
+                ResourceLocation::class.java,
+                com.google.gson.JsonDeserializer<ResourceLocation> { json, _, _ -> ResourceLocation(json.asString) },
+            )
+            .create()
+        val sound = gson.fromJson(
+            """{"id": "example:gun/sound/ranged", "volume": 1.0, "pitch": 1.0,
+                "volume_random_range": 0.2, "pitch_random_range": 0.05}""",
+            com.tacz.legacy.client.resource.pojo.display.SoundData::class.java,
+        )
+        repeat(64) { GunSoundPlayManager.playClientSound(null, sound, 1.0f, 1.0f, 16) }
+
+        assertEquals(64, volumes.size)
+        assertTrue(volumes.all { it in 0.8f..1.2f })
+        assertTrue(pitches.all { it in 0.95f..1.05f })
+    }
 }

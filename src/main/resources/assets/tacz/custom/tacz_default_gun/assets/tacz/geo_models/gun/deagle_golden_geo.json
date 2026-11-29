@@ -6068,7 +6068,7 @@
 				{
 					"name": "fixed",
 					"parent": "positioning",
-					"pivot": [0.825, 5.875, 3.225],
+					"pivot": [0.825, 4.125, 4.4125],
 					"rotation": [0, 90, 0]
 				},
 				{
@@ -6078,18 +6078,18 @@
 				{
 					"name": "iron_view",
 					"parent": "view",
-					"pivot": [0, 6.8125, 19.275]
+					"pivot": [0, 6.8125, 19.0]
 				},
 				{
 					"name": "idle_view",
 					"parent": "view",
-					"pivot": [2, 8, 16.5]
+					"pivot": [2, 8, 18.5]
 				},
 				{
 					"name": "refit_view",
 					"parent": "view",
 					"pivot": [15.475, 3.55, 3.2],
-					"rotation": [0, 90, 0]
+					"rotation": [0, 89.9, 0]
 				},
 				{
 					"name": "refit_muzzle_view",

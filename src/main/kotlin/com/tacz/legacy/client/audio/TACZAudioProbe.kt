@@ -1,6 +1,5 @@
 package com.tacz.legacy.client.audio
 
-import com.tacz.legacy.client.sound.GunPackAssetLocator
 import net.minecraft.util.ResourceLocation
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -9,6 +8,9 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.util.LinkedHashSet
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 internal object TACZAudioProbe {
@@ -16,6 +18,7 @@ internal object TACZAudioProbe {
         val packFile: File,
         val assetLocation: ResourceLocation,
         val byteSize: Long?,
+        val opener: () -> InputStream?,
     )
 
     private data class ProbeResult(
@@ -25,26 +28,89 @@ internal object TACZAudioProbe {
         val notes: String? = null,
     )
 
+    /**
+     * RES-06：单个枪包源的一次性索引。
+     *
+     * 旧实现为每个音效、每个候选路径重复 `ZipFile` 打开/关闭，1642 个音效实测 ~9.8s；
+     * 这里每个包只打开一次并建立 entry 索引，目录包直接查文件系统，流打开按需进行。
+     */
+    private class PackIndex(private val packFile: File) : AutoCloseable {
+        private val zipFile: ZipFile? = if (packFile.isFile && packFile.name.endsWith(".zip", ignoreCase = true)) {
+            runCatching { ZipFile(packFile) }.getOrNull()
+        } else {
+            null
+        }
+        private val zipEntries: Map<String, ZipEntry> = zipFile?.let { zip ->
+            zip.entries().asSequence().associateBy { it.name }
+        } ?: emptyMap()
+
+        fun locate(assetPath: String, assetLocation: ResourceLocation): LocatedAudioAsset? {
+            if (packFile.isDirectory) {
+                val path = runCatching { packFile.toPath().resolve(assetPath) }.getOrNull() ?: return null
+                if (!runCatching { Files.isRegularFile(path) }.getOrDefault(false)) return null
+                return LocatedAudioAsset(
+                    packFile = packFile,
+                    assetLocation = assetLocation,
+                    byteSize = runCatching { Files.size(path) }.getOrNull(),
+                    opener = { runCatching { Files.newInputStream(path) }.getOrNull() },
+                )
+            }
+            val entry = zipEntries[assetPath] ?: return null
+            return LocatedAudioAsset(
+                packFile = packFile,
+                assetLocation = assetLocation,
+                byteSize = entry.size.takeIf { it >= 0L },
+                opener = { runCatching { zipFile?.getInputStream(entry) }.getOrNull() },
+            )
+        }
+
+        override fun close() {
+            runCatching { zipFile?.close() }
+        }
+    }
+
     @JvmStatic
     fun buildManifest(
         packSources: List<File>,
         audioReferences: Map<ResourceLocation, Set<TACZAudioReference>>,
     ): TACZAudioManifest {
-        val entries = LinkedHashMap<ResourceLocation, TACZAudioAssetDescriptor>()
-        for ((soundId, references) in audioReferences) {
-            entries[soundId] = describeSound(packSources, soundId, references)
+        val indexes = packSources.mapNotNull { source ->
+            runCatching { PackIndex(source) }.getOrNull()
         }
-        return TACZAudioManifest(entries)
+        val soundEntries = audioReferences.entries.toList()
+        val results = arrayOfNulls<TACZAudioAssetDescriptor>(soundEntries.size)
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        val pool = Executors.newFixedThreadPool(threads) { runnable ->
+            Thread(runnable, "tacz-audio-probe").apply { isDaemon = true }
+        }
+        try {
+            val futures = soundEntries.mapIndexed { index, (soundId, references) ->
+                pool.submit { results[index] = describeSound(indexes, soundId, references) }
+            }
+            futures.forEach { it.get() }
+            val entries = LinkedHashMap<ResourceLocation, TACZAudioAssetDescriptor>()
+            soundEntries.forEachIndexed { index, (soundId, _) ->
+                results[index]?.let { entries[soundId] = it }
+            }
+            return TACZAudioManifest(entries)
+        } finally {
+            pool.shutdown()
+            runCatching { pool.awaitTermination(5, TimeUnit.SECONDS) }
+            indexes.forEach { it.close() }
+        }
     }
 
     private fun describeSound(
-        packSources: List<File>,
+        indexes: List<PackIndex>,
         soundId: ResourceLocation,
         references: Set<TACZAudioReference>,
     ): TACZAudioAssetDescriptor {
         val candidates = candidateAssetLocations(soundId)
         val located = candidates.asSequence()
-            .mapNotNull { candidate -> locateAsset(packSources, candidate) }
+            .mapNotNull { candidate ->
+                val assetPath = "assets/${candidate.namespace}/${candidate.path}"
+                indexes.firstNotNullOfOrNull { index -> index.locate(assetPath, candidate) }
+            }
             .firstOrNull()
 
         if (located == null) {
@@ -96,37 +162,9 @@ internal object TACZAudioProbe {
         return candidates.toList()
     }
 
-    private fun locateAsset(packSources: List<File>, assetLocation: ResourceLocation): LocatedAudioAsset? {
-        val assetPath = "assets/${assetLocation.namespace}/${assetLocation.path}"
-        for (packSource in packSources) {
-            if (!packSource.exists()) {
-                continue
-            }
-            if (packSource.isDirectory) {
-                val path = packSource.toPath().resolve(assetPath)
-                if (Files.isRegularFile(path)) {
-                    return LocatedAudioAsset(packSource, assetLocation, runCatching { Files.size(path) }.getOrNull())
-                }
-                continue
-            }
-            if (!packSource.isFile || !packSource.name.lowercase(Locale.ROOT).endsWith(".zip")) {
-                continue
-            }
-            runCatching {
-                ZipFile(packSource).use { zipFile ->
-                    val entry = zipFile.getEntry(assetPath) ?: return@use null
-                    LocatedAudioAsset(packSource, assetLocation, entry.size.takeIf { it >= 0L })
-                }
-            }.getOrNull()?.let { located ->
-                return located
-            }
-        }
-        return null
-    }
-
     private fun probeAsset(located: LocatedAudioAsset): ProbeResult {
         return try {
-            val stream = GunPackAssetLocator.openResource(listOf(located.packFile), located.assetLocation)
+            val stream = located.opener()
                 ?: return ProbeResult(
                     status = TACZAudioProbeStatus.MISSING,
                     notes = "Located metadata but stream could not be opened",

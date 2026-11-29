@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "tacz:ammo_storage"
+    },
+    "facing=east": {
+      "model": "tacz:ammo_storage",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "tacz:ammo_storage",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "tacz:ammo_storage",
+      "y": 270
+    }
+  }
+}

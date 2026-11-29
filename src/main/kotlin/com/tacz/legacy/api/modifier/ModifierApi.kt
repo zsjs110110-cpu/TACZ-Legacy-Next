@@ -35,7 +35,11 @@ public abstract class JsonProperty<T>(private var value: T?) {
         this.value = value
     }
 
-    public fun getComponents(): List<ITextComponent> = componentList.toList()
+    /**
+     * API-03：对齐上游 `JsonProperty#getComponents` 返回可变组件列表——
+     * 调用方（tooltip/兼容扩展）可直接追加文本，而不是拿到一次性快照。
+     */
+    public fun getComponents(): MutableList<ITextComponent> = componentList
 
     public abstract fun initComponents()
 }

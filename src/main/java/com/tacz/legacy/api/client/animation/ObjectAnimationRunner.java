@@ -10,6 +10,9 @@ import java.util.*;
 public class ObjectAnimationRunner {
     @Nonnull
     private final ObjectAnimation animation;
+
+    // CL06：动画 particle_effects 通道本帧累积的粒子请求
+    private final java.util.ArrayList<ParticleEffectData> pendingParticles = new java.util.ArrayList<>();
     protected long transitionTimeNs;
     protected ArrayList<float[]> valueFrom;
     protected ArrayList<float[]> valueRecover;
@@ -259,6 +262,11 @@ public class ObjectAnimationRunner {
             if (soundChannel != null && Minecraft.getMinecraft().player != null) {
                 soundChannel.playSound(fromTimeNs / 1e9, progressNs / 1e9, Minecraft.getMinecraft().player, 16, 1, 1);
             }
+            // CL06：收集本帧跨过关键帧的粒子请求
+            ObjectAnimationParticleChannel particleChannel = animation.getParticleChannel();
+            if (particleChannel != null) {
+                particleChannel.collectParticles(fromTimeNs / 1e9, progressNs / 1e9, pendingParticles);
+            }
         }
     }
 
@@ -271,6 +279,21 @@ public class ObjectAnimationRunner {
         if (soundChannel != null && Minecraft.getMinecraft().player != null) {
             soundChannel.playSound(fromTimeNs / 1e9, progressNs / 1e9, Minecraft.getMinecraft().player, 16, 1, 1);
         }
+        // CL06：updateSoundOnly 同样收集（暂停菜单/无渲染时也不丢关键帧）
+        ObjectAnimationParticleChannel particleChannel = animation.getParticleChannel();
+        if (particleChannel != null) {
+            particleChannel.collectParticles(fromTimeNs / 1e9, progressNs / 1e9, pendingParticles);
+        }
+    }
+
+    /** CL06：取出累积的粒子请求并清空（上游 consumeParticleEvents 同构）。 */
+    public java.util.List<ParticleEffectData> consumeParticleEvents() {
+        if (pendingParticles.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.List<ParticleEffectData> result = new java.util.ArrayList<>(pendingParticles);
+        pendingParticles.clear();
+        return result;
     }
 
     public boolean isRunning() {

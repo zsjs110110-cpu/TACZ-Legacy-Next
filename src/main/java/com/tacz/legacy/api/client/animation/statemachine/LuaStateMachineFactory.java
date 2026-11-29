@@ -6,10 +6,10 @@ import org.luaj.vm2.LuaError;
 import org.luaj.vm2.LuaFunction;
 import org.luaj.vm2.LuaTable;
 import org.luaj.vm2.LuaValue;
-import org.luaj.vm2.lib.jse.CoerceJavaToLua;
 
 import java.util.LinkedList;
 import java.util.function.Supplier;
+import com.tacz.legacy.common.resource.LuaSafeCoerce;
 
 public class LuaStateMachineFactory<T extends AnimationStateContext> {
     private AnimationController controller;
@@ -27,7 +27,7 @@ public class LuaStateMachineFactory<T extends AnimationStateContext> {
         stateMachine.initializeFunc = (context) -> {
             if (initF != null) {
                 try {
-                    initF.call(t, CoerceJavaToLua.coerce(context));
+                    initF.call(t, LuaSafeCoerce.coerce(context));
                 } catch (LuaError e) {
                     TACZLegacy.logger.error("Gun animation state machine script failed in 'initialize'", e);
                 }
@@ -36,7 +36,7 @@ public class LuaStateMachineFactory<T extends AnimationStateContext> {
         stateMachine.exitFunc = (context) -> {
             if (exitF != null) {
                 try {
-                    exitF.call(t, CoerceJavaToLua.coerce(context));
+                    exitF.call(t, LuaSafeCoerce.coerce(context));
                 } catch (LuaError e) {
                     TACZLegacy.logger.error("Gun animation state machine script failed in 'exit'", e);
                 }

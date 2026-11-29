@@ -4,6 +4,7 @@ import com.tacz.legacy.api.item.IAttachment
 import com.tacz.legacy.client.model.BedrockAttachmentModel
 import com.tacz.legacy.client.model.SlotModel
 import com.tacz.legacy.client.model.TACZPerspectiveAwareBakedModel
+import com.tacz.legacy.client.renderer.LegacyRenderDistance
 import com.tacz.legacy.client.resource.TACZClientAssetManager
 import com.tacz.legacy.client.resource.pojo.display.attachment.AttachmentDisplay
 import com.tacz.legacy.common.resource.TACZGunPackPresentation
@@ -74,8 +75,21 @@ internal object TACZAttachmentItemRenderer : TileEntityItemStackRenderer() {
             return
         }
 
+        // S4.3：配件物品形态的 LOD 切换（对齐上游 AttachmentItemRenderer：
+        // lodModel 就绪、非第一人称、距离超过 GunLodRenderDistance 时走 LOD 模型）
+        val lodModel = index?.lodModel
+        val lodRegisteredTexture = if (lodModel != null) TACZClientAssetManager.getTextureLocation(lodModel.texture) else null
+        val notFirstPerson = transformType != TransformType.FIRST_PERSON_LEFT_HAND &&
+            transformType != TransformType.FIRST_PERSON_RIGHT_HAND
+        val useLod = lodModel != null &&
+            lodRegisteredTexture != null &&
+            notFirstPerson &&
+            !LegacyRenderDistance.inRenderHighPolyModelDistance()
+        val activeModel: BedrockAttachmentModel = if (useLod) lodModel!!.model else model
+        val activeTexture: ResourceLocation = if (useLod) lodRegisteredTexture!! else registeredTexture
+
         GlStateManager.pushMatrix()
-        Minecraft.getMinecraft().textureManager.bindTexture(registeredTexture)
+        Minecraft.getMinecraft().textureManager.bindTexture(activeTexture)
 
         GlStateManager.translate(0.5f, 2.0f, 0.5f)
         GlStateManager.scale(-1f, -1f, 1f)
@@ -95,9 +109,9 @@ internal object TACZAttachmentItemRenderer : TileEntityItemStackRenderer() {
             GlStateManager.DestFactor.ZERO,
         )
 
-        model.render(stack, null)
-        model.cleanAnimationTransform()
-        model.cleanCameraAnimationTransform()
+        activeModel.render(stack, null)
+        activeModel.cleanAnimationTransform()
+        activeModel.cleanCameraAnimationTransform()
 
         GlStateManager.disableBlend()
         GlStateManager.disableRescaleNormal()
@@ -110,8 +124,16 @@ internal object TACZAttachmentItemRenderer : TileEntityItemStackRenderer() {
         Minecraft.getMinecraft().textureManager.bindTexture(registeredSlot)
 
         GlStateManager.pushMatrix()
-        GlStateManager.translate(0.5f, 1.5f, 0.5f)
-        GlStateManager.rotate(180f, 0f, 0f, 1f)
+        // GUI 矩阵带竖直翻转需 Z180 抵消；FIXED（挂板/展示柜）无翻转，任何 180° 旋转都会留面内旋转/镜像，
+        // 只做平移把四边形落进 [0,1] 物品空间（双面四边形由背面剔除自选朝向面）。
+        if (TACZPerspectiveAwareBakedModel.getCurrentTransformType() == ItemCameraTransforms.TransformType.FIXED) {
+            // 世界展示无 GUI 的竖直翻转：只平移落进 [0,1] 物品空间。残留取向差（相对 GUI 图标竖直翻转）
+            // 源于 SlotModel 双面 UV 结构，归 S7 视觉批（上游板面为 3D 枪模，平面图标本属 A 类偏差）。
+            GlStateManager.translate(0.5f, -0.5f, 0.5f)
+        } else {
+            GlStateManager.translate(0.5f, 1.5f, 0.5f)
+            GlStateManager.rotate(180f, 0f, 0f, 1f)
+        }
 
         // GUI 中的槽位贴图是平面图标，应与原版 2D 物品一样不受光照影响，否则会显得发暗
         if (TACZPerspectiveAwareBakedModel.getCurrentTransformType() == ItemCameraTransforms.TransformType.GUI) {

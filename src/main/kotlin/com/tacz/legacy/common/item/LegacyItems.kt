@@ -9,6 +9,8 @@ import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.attachment.AttachmentType
 import com.tacz.legacy.api.item.gun.FireMode
 import com.tacz.legacy.api.item.gun.GunItemManager
+import com.tacz.legacy.common.application.refit.LegacyGunRefitRuntime
+import com.tacz.legacy.common.block.LegacyGunPegboardBlock
 import com.tacz.legacy.common.block.LegacyBlocks
 import com.tacz.legacy.common.block.LegacyGunSmithTableBlock
 import com.tacz.legacy.common.block.entity.GunSmithTableTileEntity
@@ -24,6 +26,7 @@ import net.minecraft.block.BlockRailBase
 import net.minecraft.block.state.IBlockState
 import net.minecraft.client.util.ITooltipFlag
 import net.minecraft.creativetab.CreativeTabs
+import net.minecraft.entity.Entity
 import net.minecraft.entity.EntityLivingBase
 import net.minecraft.entity.player.EntityPlayer
 import net.minecraft.item.Item
@@ -58,6 +61,14 @@ internal object LegacyItems {
     internal val WORKBENCH_C: LegacyBlockItem = createBlockItem(LegacyBlocks.WORKBENCH_C)
     internal val TARGET: LegacyBlockItem = createBlockItem(LegacyBlocks.TARGET)
     internal val STATUE: LegacyBlockItem = createBlockItem(LegacyBlocks.STATUE)
+    internal val AMMO_STORAGE: LegacyBlockItem = createAmmoStorageItem(LegacyBlocks.AMMO_STORAGE)
+    internal val AMMO_STORAGE_GOLD: LegacyBlockItem = createAmmoStorageItem(LegacyBlocks.AMMO_STORAGE_GOLD)
+    internal val AMMO_STORAGE_DIAMOND: LegacyBlockItem = createAmmoStorageItem(LegacyBlocks.AMMO_STORAGE_DIAMOND)
+    // S5.3 批次二：挂板物品（染色 NBT+延续色）。
+    internal val GUN_PEGBOARD: LegacyGunPegboardItem = createPegboardItem(LegacyBlocks.GUN_PEGBOARD)
+    internal val GLOW_GUN_PEGBOARD: LegacyGunPegboardItem = createPegboardItem(LegacyBlocks.GLOW_GUN_PEGBOARD)
+    // S5.3 批次三：展示柜物品。
+    internal val GUN_DISPLAY_CASE: LegacyBlockItem = createBlockItem(LegacyBlocks.GUN_DISPLAY_CASE)
 
     internal val allItems: List<Item> = listOf(
         MODERN_KINETIC_GUN,
@@ -71,6 +82,12 @@ internal object LegacyItems {
         WORKBENCH_C,
         TARGET,
         STATUE,
+        AMMO_STORAGE,
+        AMMO_STORAGE_GOLD,
+        AMMO_STORAGE_DIAMOND,
+        GUN_PEGBOARD,
+        GLOW_GUN_PEGBOARD,
+        GUN_DISPLAY_CASE,
     )
 
     internal fun registerAll(registry: IForgeRegistry<Item>): Unit {
@@ -84,6 +101,19 @@ internal object LegacyItems {
     }
 
     private fun createBlockItem(block: net.minecraft.block.Block): LegacyBlockItem = LegacyBlockItem(block).apply {
+        registryName = requireNotNull(block.registryName)
+        setTranslationKey("${TACZLegacy.MOD_ID}.${requireNotNull(block.registryName).path}")
+        setCreativeTab(LegacyCreativeTabs.DECORATION)
+    }
+
+    private fun createAmmoStorageItem(block: net.minecraft.block.Block): LegacyBlockItem =
+        LegacyAmmoStorageBlockItem(block).apply {
+            registryName = requireNotNull(block.registryName)
+            setTranslationKey("${TACZLegacy.MOD_ID}.${requireNotNull(block.registryName).path}")
+            setCreativeTab(LegacyCreativeTabs.DECORATION)
+        }
+
+    private fun createPegboardItem(block: LegacyGunPegboardBlock): LegacyGunPegboardItem = LegacyGunPegboardItem(block).apply {
         registryName = requireNotNull(block.registryName)
         setTranslationKey("${TACZLegacy.MOD_ID}.${requireNotNull(block.registryName).path}")
         setCreativeTab(LegacyCreativeTabs.DECORATION)
@@ -246,7 +276,10 @@ internal class AttachmentItem : Item(), IAttachment {
 
     override fun getAttachmentId(stack: ItemStack): ResourceLocation {
         val value = stack.tagCompound?.getString(ATTACHMENT_ID_TAG).orEmpty()
-        return value.takeIf(String::isNotBlank)?.let(::ResourceLocation) ?: DefaultAssets.EMPTY_ATTACHMENT_ID
+        // SUP-12：旧 muzzle_silence_* 在读取时迁移为新 ID。
+        return value.takeIf(String::isNotBlank)
+            ?.let { AttachmentIdFix.updateAttachmentId(ResourceLocation(it)) }
+            ?: DefaultAssets.EMPTY_ATTACHMENT_ID
     }
 
     override fun setAttachmentId(stack: ItemStack, attachmentId: ResourceLocation?) {
@@ -254,7 +287,8 @@ internal class AttachmentItem : Item(), IAttachment {
             ensureTag(stack).removeTag(ATTACHMENT_ID_TAG)
             return
         }
-        ensureTag(stack).setString(ATTACHMENT_ID_TAG, attachmentId.toString())
+        // SUP-12：写回同样归一，避免旧 ID 再流入存档。
+        ensureTag(stack).setString(ATTACHMENT_ID_TAG, AttachmentIdFix.updateAttachmentId(attachmentId).toString())
     }
 
     override fun getZoomNumber(stack: ItemStack): Int {
@@ -301,7 +335,7 @@ internal class AttachmentItem : Item(), IAttachment {
         TACZGunPackPresentation.localizedAttachmentTypeName(snapshot, attachmentId)?.let { tooltip += "${TextFormatting.DARK_AQUA}$it" }
         val compatibleGuns = TACZGunPackPresentation.compatibleGunCount(snapshot, attachmentId)
         if (compatibleGuns > 0) {
-            tooltip += "${TextFormatting.GRAY}Compatible guns: $compatibleGuns"
+            tooltip += "${TextFormatting.GRAY}${net.minecraft.util.text.translation.I18n.translateToLocalFormatted("tooltip.tacz.attachment.compatible_guns", compatibleGuns)}"
         }
         TACZGunPackPresentation.localizedPackName(snapshot, attachmentId)?.let { tooltip += "${TextFormatting.BLUE}${TextFormatting.ITALIC}$it" }
         appendAdvancedTooltip(
@@ -339,10 +373,9 @@ internal class AmmoBoxItem : Item(), IAmmoBox {
         items.add(setAmmoLevel(base.copy(), IRON_LEVEL))
         items.add(setAmmoLevel(base.copy(), GOLD_LEVEL))
         items.add(setAmmoLevel(base.copy(), DIAMOND_LEVEL))
+        // API-01：false=普通创造盒，true=全类型创造盒（上游 setCreative 语义）。
+        items.add(setCreative(base.copy(), false))
         items.add(setCreative(base.copy(), true))
-        val allTypeCreative = base.copy()
-        setAllTypeCreative(allTypeCreative, true)
-        items.add(allTypeCreative)
     }
 
     override fun getItemStackDisplayName(stack: ItemStack): String {
@@ -409,22 +442,20 @@ internal class AmmoBoxItem : Item(), IAmmoBox {
     }
 
     override fun setAmmoLevel(ammoBox: ItemStack, level: Int): ItemStack {
-        ensureTag(ammoBox).setInteger(AMMO_LEVEL_TAG, level.coerceIn(IRON_LEVEL, DIAMOND_LEVEL))
+        // API-01：上游只做下限钳制（Math.max(level, 0)），不把等级截到钻石盒。
+        ensureTag(ammoBox).setInteger(AMMO_LEVEL_TAG, level.coerceAtLeast(0))
         return ammoBox
     }
 
-    override fun setCreative(ammoBox: ItemStack, creative: Boolean): ItemStack {
-        ensureTag(ammoBox).setBoolean(CREATIVE_TAG, creative)
-        if (creative) {
-            setAmmoCount(ammoBox, Int.MAX_VALUE)
-        }
-        return ammoBox
-    }
-
-    private fun setAllTypeCreative(ammoBox: ItemStack, allTypeCreative: Boolean): ItemStack {
-        ensureTag(ammoBox).setBoolean(ALL_TYPE_CREATIVE_TAG, allTypeCreative)
-        if (allTypeCreative) {
-            setAmmoCount(ammoBox, Int.MAX_VALUE)
+    override fun setCreative(ammoBox: ItemStack, isAllType: Boolean): ItemStack {
+        // API-01：true=全类型创造盒、false=普通创造盒，两个标签互斥（上游 L107-123）。
+        val tag = ensureTag(ammoBox)
+        if (isAllType) {
+            tag.removeTag(CREATIVE_TAG)
+            tag.setBoolean(ALL_TYPE_CREATIVE_TAG, true)
+        } else {
+            tag.removeTag(ALL_TYPE_CREATIVE_TAG)
+            tag.setBoolean(CREATIVE_TAG, true)
         }
         return ammoBox
     }
@@ -496,6 +527,7 @@ internal class ModernKineticGunItem : Item(), IGun {
             .forEach { gun ->
             val stack = ItemStack(this)
             setGunId(stack, gun.id)
+            installDefaultAttachments(stack)
             setCurrentAmmoCount(stack, gun.data.ammoAmount.coerceAtLeast(0))
             val firstFireMode = GunDataAccessor.getGunData(gun.id)?.fireModesSet?.firstOrNull()?.let(::parseFireMode)
             setFireMode(stack, firstFireMode ?: FireMode.UNKNOWN)
@@ -523,6 +555,27 @@ internal class ModernKineticGunItem : Item(), IGun {
         }
     }
 
+    // API-07：对齐上游 GunItemDataAccessor#getGunDisplayId —— 缺失/非法一律回退默认 display，
+    // 是否已加载由消费端（tooltip/渲染）另行校验。
+    override fun getGunDisplayId(stack: ItemStack): ResourceLocation {
+        val raw = stack.tagCompound
+            ?.getString(IGun.GUN_DISPLAY_ID_TAG)
+            ?.takeIf { it.isNotBlank() }
+            ?: return DefaultAssets.DEFAULT_GUN_DISPLAY_ID
+        // 1.12 ResourceLocation 构造器不拒绝大写/空格等非法字符；按 1.20 ResourceLocation.tryParse
+        // 的字符规则先校验，保证非法覆盖值与上游一样回退默认 display。
+        if (!VALID_DISPLAY_ID.matches(raw)) {
+            return DefaultAssets.DEFAULT_GUN_DISPLAY_ID
+        }
+        return runCatching { ResourceLocation(raw) }.getOrDefault(DefaultAssets.DEFAULT_GUN_DISPLAY_ID)
+    }
+
+    override fun setGunDisplayId(stack: ItemStack, gunDisplayId: ResourceLocation?) {
+        if (gunDisplayId != null) {
+            ensureTag(stack).setString(IGun.GUN_DISPLAY_ID_TAG, gunDisplayId.toString())
+        }
+    }
+
     override fun getAimingZoom(stack: ItemStack): Float {
         val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
         var zoom = 1.0f
@@ -533,7 +586,14 @@ internal class ModernKineticGunItem : Item(), IGun {
             builtinScope = true
         }
         if (scopeId != DefaultAssets.EMPTY_ATTACHMENT_ID) {
-            val zoomLevels = TACZGunPackPresentation.resolveAttachmentZoomLevels(snapshot, scopeId)
+            // RES-03：已装 scope 带变体时，变体 display 的 zoom 数组覆盖附件自身（无 zoom 键则回退附件）
+            val variantId = LegacyVariantHelper.getVariant(getAttachment(stack, AttachmentType.SCOPE))
+            val zoomLevels = if (variantId != null) {
+                TACZGunPackPresentation.resolveVariantZoomLevels(snapshot, variantId)
+                    ?: TACZGunPackPresentation.resolveAttachmentZoomLevels(snapshot, scopeId)
+            } else {
+                TACZGunPackPresentation.resolveAttachmentZoomLevels(snapshot, scopeId)
+            }
             if (zoomLevels != null && zoomLevels.isNotEmpty()) {
                 val zoomNumber = if (builtinScope) {
                     0
@@ -758,8 +818,46 @@ internal class ModernKineticGunItem : Item(), IGun {
             return DefaultAssets.EMPTY_ATTACHMENT_ID
         }
         val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
-        return TACZGunPackPresentation.resolveBuiltinAttachmentId(snapshot, getGunId(stack), type)
-            ?: DefaultAssets.EMPTY_ATTACHMENT_ID
+        val gunId = getGunId(stack)
+        val display = TACZGunPackPresentation.resolveBuiltinAttachmentId(snapshot, gunId, type)
+        if (display != null) return display
+        if (needsFactoryAttachments(stack) && stack.tagCompound?.hasKey(attachmentKey(type)) != true) {
+            return TACZGunPackPresentation.resolveDefaultAttachedAttachmentId(snapshot, gunId, type)
+                ?: DefaultAssets.EMPTY_ATTACHMENT_ID
+        }
+        return DefaultAssets.EMPTY_ATTACHMENT_ID
+    }
+
+    /**
+     * DATA-13：按 `builtin_attachments.default_attached` 预装内置配件
+     * （对齐上游 `DefaultGunAttachments.defaults` + `putAllVirtualAttachment`）。
+     * 已有同槽 NBT 不覆盖；虚拟预装不经过 allowAttachment 白名单。
+     */
+    private fun needsFactoryAttachments(stack: ItemStack): Boolean =
+        stack.tagCompound?.getBoolean("TaczFactoryAttachmentsInitialized") != true
+
+    fun installDefaultAttachments(stack: ItemStack) {
+        if (!needsFactoryAttachments(stack)) return
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val gunId = getGunId(stack)
+        if (gunId !in snapshot.guns) return
+        for (type in AttachmentType.values()) {
+            if (type == AttachmentType.NONE) {
+                continue
+            }
+            val defaultId = TACZGunPackPresentation.resolveDefaultAttachedAttachmentId(snapshot, gunId, type) ?: continue
+            if (stack.tagCompound?.hasKey(attachmentKey(type)) == true) {
+                continue
+            }
+            val attachmentStack = ItemStack(LegacyItems.ATTACHMENT)
+            LegacyItems.ATTACHMENT.setAttachmentId(attachmentStack, defaultId)
+            LegacyGunRefitRuntime.markVirtualOem(attachmentStack)
+            ensureTag(stack).setTag(
+                "${IGun.ATTACHMENT_BASE_TAG}${type.name}",
+                attachmentStack.writeToNBT(NBTTagCompound()),
+            )
+        }
+        ensureTag(stack).setBoolean("TaczFactoryAttachmentsInitialized", true)
     }
 
     override fun installAttachment(gun: ItemStack, attachment: ItemStack) {
@@ -781,7 +879,10 @@ internal class ModernKineticGunItem : Item(), IGun {
     override fun allowAttachment(gun: ItemStack, attachmentItem: ItemStack): Boolean {
         val iAttachment = attachmentItem.item as? IAttachment ?: return false
         val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
-        return TACZGunPackPresentation.allowsAttachment(snapshot, getGunId(gun), iAttachment.getAttachmentId(attachmentItem))
+        val attachmentId = iAttachment.getAttachmentId(attachmentItem)
+        // RES-04（对齐上游 SlotAdapterHelper.allowsAttachment）：选中适配器时由适配器的
+        // allowed_attachments 决定，否则按枪直装清单。
+        return LegacySlotAdapterHelper.allowsAttachment(snapshot, gun, iAttachment.getType(attachmentItem), attachmentId)
     }
 
     override fun allowAttachmentType(gun: ItemStack, type: AttachmentType): Boolean {
@@ -830,6 +931,41 @@ internal class ModernKineticGunItem : Item(), IGun {
 
     override fun setHeatAmount(stack: ItemStack, amount: Float) {
         ensureTag(stack).setFloat(IGun.HEAT_AMOUNT_TAG, amount.coerceAtLeast(0f))
+    }
+
+    /**
+     * DATA-11：背包内散热（对齐上游 `ModernKineticGunItem#inventoryTick`）。
+     * 仅服务端、非主手物品执行；主手由射击/过热冷却链负责，避免双倍散热。
+     */
+    override fun onUpdate(stack: ItemStack, worldIn: World, entityIn: Entity, itemSlot: Int, isSelected: Boolean) {
+        super.onUpdate(stack, worldIn, entityIn, itemSlot, isSelected)
+        if (worldIn.isRemote || entityIn !is EntityPlayer) {
+            return
+        }
+        installDefaultAttachments(stack)
+        if (entityIn.getHeldItemMainhand() === stack) {
+            return
+        }
+        // 绝大多数背包枪 heat=0 且未锁，先做廉价 NBT 判断，避免每 tick 重解析整份枪数据。
+        var heat = getHeatAmount(stack)
+        if (heat <= 0f && !isOverheatLocked(stack)) {
+            return
+        }
+        val gunData = GunDataAccessor.getGunData(getGunId(stack)) ?: return
+        if (!gunData.hasHeatData) {
+            return
+        }
+        val cooling = gunData.heatInventoryCoolingPerTick
+        if (!cooling.isFinite() || cooling <= 0f) {
+            return
+        }
+        if (heat > 0f) {
+            heat = (heat - cooling).coerceAtLeast(0f)
+            setHeatAmount(stack, heat)
+        }
+        if (heat <= 0f && isOverheatLocked(stack)) {
+            setOverheatLocked(stack, false)
+        }
     }
 
     /**
@@ -900,10 +1036,12 @@ internal class ModernKineticGunItem : Item(), IGun {
         private const val DEFAULT_LASER_COLOR: Int = 0xFF0000
         // 对齐原版 GunData#getRoundsPerMinute 的非法值兜底
         private const val DEFAULT_RPM: Int = 300
+        // API-07：1.20 ResourceLocation.tryParse 的 namespace/path 字符规则
+        private val VALID_DISPLAY_ID: Regex = Regex("([a-z0-9_.-]+:)?[a-z0-9/._-]+")
     }
 }
 
-internal class LegacyBlockItem(block: net.minecraft.block.Block) : ItemBlock(block) {
+internal open class LegacyBlockItem(block: net.minecraft.block.Block) : ItemBlock(block) {
     init {
         maxStackSize = 1
     }
@@ -1001,9 +1139,18 @@ internal class LegacyBlockItem(block: net.minecraft.block.Block) : ItemBlock(blo
         if (!placed) {
             return false
         }
-        val tile = world.getTileEntity(pos) as? GunSmithTableTileEntity ?: return true
-        tile.blockId = getBlockId(stack)
-        tile.markDirty()
+        val tile = world.getTileEntity(pos)
+        if (tile is GunSmithTableTileEntity) {
+            tile.blockId = getBlockId(stack)
+            tile.markDirty()
+        } else if (tile is com.tacz.legacy.common.block.entity.AmmoStorageTileEntity) {
+            // S5.3：弹药库掉落物携带 BlockEntityTag，放置时恢复库存（标准 1.12 惯例）。
+            val blockTag = stack.tagCompound?.getCompoundTag("BlockEntityTag")
+            if (blockTag != null && !blockTag.isEmpty) {
+                tile.readFromNBT(blockTag)
+                tile.markDirty()
+            }
+        }
         return true
     }
 

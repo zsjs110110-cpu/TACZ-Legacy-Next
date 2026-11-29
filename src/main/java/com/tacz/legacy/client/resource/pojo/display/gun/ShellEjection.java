@@ -1,9 +1,19 @@
 package com.tacz.legacy.client.resource.pojo.display.gun;
 
 import com.google.gson.annotations.SerializedName;
+import net.minecraft.util.ResourceLocation;
 import org.joml.Vector3f;
 
+import javax.annotation.Nullable;
+
 public class ShellEjection {
+    /** CL11：枪级抛壳模型/贴图覆盖（上游 ShellEjection model/texture）；缺省回退弹药级壳模型。 */
+    @SerializedName("model")
+    private ResourceLocation modelLocation;
+
+    @SerializedName("texture")
+    private ResourceLocation modelTexture;
+
     @SerializedName("initial_velocity")
     private Vector3f initialVelocity = new Vector3f(8.0f, 5.0f, -0.5f);
 
@@ -21,6 +31,21 @@ public class ShellEjection {
 
     public Vector3f getInitialVelocity() {
         return initialVelocity;
+    }
+
+    @Nullable
+    public ResourceLocation getModelLocation() {
+        return modelLocation;
+    }
+
+    @Nullable
+    public ResourceLocation getModelTexture() {
+        return modelTexture;
+    }
+
+    /** CL11：init() 阶段把短贴图 id 展开为 textures/….png，需要可写入口。 */
+    public void setModelTexture(@Nullable ResourceLocation modelTexture) {
+        this.modelTexture = modelTexture;
     }
 
     public Vector3f getRandomVelocity() {

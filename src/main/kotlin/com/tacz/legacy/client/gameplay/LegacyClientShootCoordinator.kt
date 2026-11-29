@@ -3,6 +3,7 @@ package com.tacz.legacy.client.gameplay
 import com.tacz.legacy.api.entity.IGunOperator
 import com.tacz.legacy.api.entity.ShootResult
 import com.tacz.legacy.api.event.GunFireEvent
+import com.tacz.legacy.api.event.GunFirePostEvent
 import com.tacz.legacy.api.event.GunShootEvent
 import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.gun.FireMode
@@ -10,6 +11,7 @@ import com.tacz.legacy.api.modifier.Modifier
 import com.tacz.legacy.client.animation.statemachine.GunAnimationConstant
 import com.tacz.legacy.client.event.FirstPersonRenderGunEvent
 import com.tacz.legacy.client.event.TACZCameraRecoilHandler
+import com.tacz.legacy.client.particle.LegacyMuzzleParticles
 import com.tacz.legacy.client.resource.GunDisplayInstance
 import com.tacz.legacy.client.sound.TACZClientGunSoundCoordinator
 import com.tacz.legacy.common.foundation.FocusedSmokeRuntime
@@ -25,11 +27,9 @@ import net.minecraft.client.Minecraft
 import net.minecraft.client.entity.EntityPlayerSP
 import net.minecraft.item.ItemStack
 import net.minecraftforge.common.MinecraftForge
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent
+import net.minecraftforge.fml.common.gameevent.TickEvent
 import net.minecraftforge.fml.relauncher.Side
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 客户端射击请求协调器。
@@ -44,10 +44,19 @@ internal object LegacyClientShootCoordinator {
     private var clientShootTimestampMs: Long = -1L
     private var clientLastShootTimestampMs: Long = -1L
 
-    private val scheduledExecutor = Executors.newScheduledThreadPool(1) { runnable ->
-        Thread(runnable, "TACZ-ClientShootScheduler").also { it.isDaemon = true }
-    }
-    private var activeBurstFuture: ScheduledFuture<*>? = null
+    private class BurstState(
+        val stack: ItemStack,
+        val iGun: IGun,
+        val gunData: GunCombatData,
+        val display: GunDisplayInstance?,
+        val periodMs: Long,
+        val maxCount: Int,
+        val useSilence: Boolean,
+        var played: Int,
+        var nextDueMs: Long,
+    )
+
+    private var burst: BurstState? = null
 
     internal fun resetTiming() {
         clientShootTimestampMs = -1L
@@ -56,8 +65,61 @@ internal object LegacyClientShootCoordinator {
     }
 
     private fun cancelActiveBurst() {
-        activeBurstFuture?.cancel(false)
-        activeBurstFuture = null
+        burst = null
+    }
+
+    /**
+     * 点射后续轮次改由客户端 tick 驱动（施工图 S0.1）：暂停时不推进，
+     * 恢复后也不补播暂停期间"遗漏"的轮次（上游 GunTime 语义）。
+     */
+    @SubscribeEvent
+    public fun onClientTick(event: TickEvent.ClientTickEvent) {
+        if (event.phase != TickEvent.Phase.END) {
+            return
+        }
+        val mc = Minecraft.getMinecraft()
+        if (mc.isGamePaused) {
+            return
+        }
+        val state = burst ?: return
+        val now = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
+        if (now < state.nextDueMs) {
+            return
+        }
+        val player = mc.player
+        if (player == null || player.isDead || state.played >= state.maxCount ||
+            player.heldItemMainhand.item !== state.stack.item
+        ) {
+            burst = null
+            return
+        }
+        if (state.gunData.hasHeatData && state.iGun.isOverheatLocked(state.stack)) {
+            burst = null
+            return
+        }
+        state.played++
+        state.nextDueMs = now + state.periodMs
+        val fireEvent = GunFireEvent(player, state.stack, Side.CLIENT)
+        if (!MinecraftForge.EVENT_BUS.post(fireEvent)) {
+            val animationTriggered = LegacyClientGunAnimationDriver.triggerIfInitialized(state.stack, GunAnimationConstant.INPUT_SHOOT)
+            logFocusedSmokeShootTrigger(
+                gunId = state.iGun.getGunId(state.stack).toString(),
+                display = state.display,
+                animationTriggered = animationTriggered,
+                phase = "burst",
+            )
+            TACZClientGunSoundCoordinator.stopPlayGunSound(state.display, SoundManager.INSPECT_SOUND)
+            if (state.useSilence) {
+                TACZClientGunSoundCoordinator.playSilenceSound(player, state.display, state.gunData)
+            } else {
+                TACZClientGunSoundCoordinator.playShootSound(player, state.display, state.gunData)
+            }
+            FirstPersonRenderGunEvent.onShoot()
+            LegacyMuzzleParticles.onShoot(player, state.stack)
+            TACZCameraRecoilHandler.onLocalGunFire(player, state.stack)
+            // INPUT-06：本地预测成功后的通知事件（与服务端 S2C Post 契约互斥，见 Handler 去重）
+            MinecraftForge.EVENT_BUS.post(GunFirePostEvent(player, state.stack, Side.CLIENT))
+        }
     }
 
     /**
@@ -119,10 +181,12 @@ internal object LegacyClientShootCoordinator {
         val shootEvent = GunShootEvent(player, stack, Side.CLIENT)
         if (MinecraftForge.EVENT_BUS.post(shootEvent)) return ShootResult.FORGE_EVENT_CANCEL
 
-        val now = System.currentTimeMillis()
+        val now = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         val relativeTimestamp = now - operator.getDataHolder().baseTimestamp
-        operator.getDataHolder().lastShootTimestamp = operator.getDataHolder().shootTimestamp
-        operator.getDataHolder().shootTimestamp = relativeTimestamp
+        val holder = operator.getDataHolder()
+        holder.lastShootTimestamp = holder.shootTimestamp
+        holder.shootTimestamp = relativeTimestamp
+        holder.timedShotCount++
         clientLastShootTimestampMs = clientShootTimestampMs
         clientShootTimestampMs = now
 
@@ -143,7 +207,10 @@ internal object LegacyClientShootCoordinator {
             }
             // Record shoot timestamp for procedural recoil/sway animation
             FirstPersonRenderGunEvent.onShoot()
+            LegacyMuzzleParticles.onShoot(player, stack)
             TACZCameraRecoilHandler.onLocalGunFire(player, stack)
+            // INPUT-06：本机预测 Post（上游 LocalPlayerShoot 在本地效果后发布 CLIENT 侧 Post）
+            MinecraftForge.EVENT_BUS.post(GunFirePostEvent(player, stack, Side.CLIENT))
         }
 
         // 点射模式：调度后续动画/音效
@@ -157,9 +224,8 @@ internal object LegacyClientShootCoordinator {
 
     /**
      * 点射模式客户端后续动画/声音调度。
-     * 与上游 doShoot 使用 scheduleAtFixedRate 播放 count>0 的轮次一致。
-     * 服务端通过 BurstFireTaskScheduler 执行实际子弹生成，
-     * 这里只补播客户端动画与声音。
+     * 与上游 doShoot 的 count>0 轮次语义一致，但节拍改走暂停感知 tick 队列（S0.1）。
+     * 服务端通过 BurstFireTaskScheduler 执行实际子弹生成，这里只补播客户端动画与声音。
      */
     private fun scheduleBurstFollowUp(
         player: EntityPlayerSP,
@@ -170,49 +236,30 @@ internal object LegacyClientShootCoordinator {
     ) {
         cancelActiveBurst()
         val period = gunData.getBurstShootIntervalMs().coerceAtLeast(1L)
-        val maxCount = gunData.burstCount.coerceAtLeast(1)
-        val counter = AtomicInteger(1) // first shot already played
+        // INPUT-04：实际 burst 数 = min(可用弹药, burstCount)；背包直供/弹膛规则与上游 doShoot 一致。
+        val consumeAmmo = IGunOperator.fromLivingEntity(player).consumesAmmoOrNot()
+        val hasBarrel = iGun.hasBulletInBarrel(stack) && gunData.boltType != BoltType.OPEN_BOLT
+        val ammoCount = if (!consumeAmmo) {
+            Int.MAX_VALUE
+        } else if (iGun.useInventoryAmmo(stack)) {
+            com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport.countInventoryAmmo(player, stack) +
+                (if (hasBarrel) 1 else 0)
+        } else {
+            iGun.getCurrentAmmoCount(stack) + (if (hasBarrel) 1 else 0)
+        }
+        val maxCount = minOf(ammoCount, gunData.burstCount.coerceAtLeast(1)).coerceAtLeast(1)
         val useSilence = TACZGunSoundRouting.resolveNearbyFireSoundProfile(stack).useSilenceSound
-
-        var future: ScheduledFuture<*>? = null
-        future = scheduledExecutor.scheduleAtFixedRate({
-            // 调度线程只负责计时；读取玩家/ItemStack 状态和播放动画都必须回到客户端主线程执行
-            Minecraft.getMinecraft().addScheduledTask {
-                val self = future ?: return@addScheduledTask
-                if (self.isCancelled) {
-                    return@addScheduledTask
-                }
-                val count = counter.get()
-                if (count >= maxCount || player.isDead) {
-                    self.cancel(false)
-                    return@addScheduledTask
-                }
-                if (gunData.hasHeatData && iGun.isOverheatLocked(stack)) {
-                    self.cancel(false)
-                    return@addScheduledTask
-                }
-                counter.incrementAndGet()
-                val fireEvent = GunFireEvent(player, stack, Side.CLIENT)
-                if (!MinecraftForge.EVENT_BUS.post(fireEvent)) {
-                    val animationTriggered = LegacyClientGunAnimationDriver.triggerIfInitialized(stack, GunAnimationConstant.INPUT_SHOOT)
-                    logFocusedSmokeShootTrigger(
-                        gunId = iGun.getGunId(stack).toString(),
-                        display = display,
-                        animationTriggered = animationTriggered,
-                        phase = "burst",
-                    )
-                    TACZClientGunSoundCoordinator.stopPlayGunSound(display, SoundManager.INSPECT_SOUND)
-                    if (useSilence) {
-                        TACZClientGunSoundCoordinator.playSilenceSound(player, display, gunData)
-                    } else {
-                        TACZClientGunSoundCoordinator.playShootSound(player, display, gunData)
-                    }
-                    FirstPersonRenderGunEvent.onShoot()
-                    TACZCameraRecoilHandler.onLocalGunFire(player, stack)
-                }
-            }
-        }, period, period, TimeUnit.MILLISECONDS)
-        activeBurstFuture = future
+        burst = BurstState(
+            stack = stack,
+            iGun = iGun,
+            gunData = gunData,
+            display = display,
+            periodMs = period,
+            maxCount = maxCount,
+            useSilence = useSilence,
+            played = 1, // first shot already played
+            nextDueMs = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() + period,
+        )
     }
 
     private fun getClientShootCoolDown(stack: ItemStack, iGun: IGun, gunData: GunCombatData): Long {
@@ -227,7 +274,7 @@ internal object LegacyClientShootCoordinator {
             val heatRpmMultiplier = TACZGunPropertyResolver.resolveHeatRpmModifier(stack, iGun, gunData)
             gunData.getShootIntervalMs(fireMode, rpmModifiers, heatRpmMultiplier)
         }
-        var coolDown = interval - (System.currentTimeMillis() - clientShootTimestampMs)
+        var coolDown = interval - (com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - clientShootTimestampMs)
         coolDown -= 5L
         return if (coolDown < 0L) 0L else coolDown
     }

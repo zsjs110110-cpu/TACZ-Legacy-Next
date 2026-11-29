@@ -11,7 +11,9 @@ import com.tacz.legacy.common.registry.LegacyCreativeTabs
 import com.tacz.legacy.common.registry.LegacySoundEvents
 import com.tacz.legacy.common.item.LegacyBlockItem
 import net.minecraft.block.BlockContainer
+import net.minecraft.block.BlockDoublePlant
 import net.minecraft.block.BlockHorizontal
+import net.minecraft.block.properties.PropertyBool
 import net.minecraft.block.properties.PropertyDirection
 import net.minecraft.block.properties.PropertyEnum
 import net.minecraft.block.state.BlockStateContainer
@@ -34,8 +36,10 @@ import net.minecraft.util.NonNullList
 import net.minecraft.util.ResourceLocation
 import net.minecraft.util.Rotation
 import net.minecraft.util.SoundCategory
+import net.minecraft.util.math.AxisAlignedBB
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.RayTraceResult
+import net.minecraft.util.math.Vec3d
 import net.minecraft.world.IBlockAccess
 import net.minecraft.world.World
 import net.minecraftforge.registries.IForgeRegistry
@@ -49,6 +53,14 @@ internal object LegacyBlocks {
     internal val WORKBENCH_C: LegacyGunSmithTableBlock = LegacyGunSmithTableBlock("workbench_c", WorkbenchLayout.TALL)
     internal val TARGET: LegacyTargetBlock = LegacyTargetBlock("target")
     internal val STATUE: LegacyStatueBlock = LegacyStatueBlock("statue")
+    internal val AMMO_STORAGE: LegacyAmmoStorageBlock = LegacyAmmoStorageBlock("ammo_storage", LegacyAmmoStorageBlock.IRON_CAPACITY_STACKS)
+    internal val AMMO_STORAGE_GOLD: LegacyAmmoStorageBlock = LegacyAmmoStorageBlock("ammo_storage_gold", LegacyAmmoStorageBlock.GOLD_CAPACITY_STACKS)
+    internal val AMMO_STORAGE_DIAMOND: LegacyAmmoStorageBlock = LegacyAmmoStorageBlock("ammo_storage_diamond", LegacyAmmoStorageBlock.DIAMOND_CAPACITY_STACKS)
+    // S5.3 批次二：挂板（普通+发光；发光只影响模型资源选择）。
+    internal val GUN_PEGBOARD: LegacyGunPegboardBlock = LegacyGunPegboardBlock("gun_pegboard", glowing = false)
+    internal val GLOW_GUN_PEGBOARD: LegacyGunPegboardBlock = LegacyGunPegboardBlock("glow_gun_pegboard", glowing = true)
+    // S5.3 批次三：展示柜（默认锁定，shift 空手整组开锁）。
+    internal val GUN_DISPLAY_CASE: LegacyGunDisplayCaseBlock = LegacyGunDisplayCaseBlock("gun_display_case")
 
     internal val allBlocks: List<BlockContainer> = listOf(
         GUN_SMITH_TABLE,
@@ -57,6 +69,12 @@ internal object LegacyBlocks {
         WORKBENCH_C,
         TARGET,
         STATUE,
+        AMMO_STORAGE,
+        AMMO_STORAGE_GOLD,
+        AMMO_STORAGE_DIAMOND,
+        GUN_PEGBOARD,
+        GLOW_GUN_PEGBOARD,
+        GUN_DISPLAY_CASE,
     )
 
     internal fun registerAll(registry: IForgeRegistry<net.minecraft.block.Block>): Unit {
@@ -353,63 +371,260 @@ internal class LegacyGunSmithTableBlock(path: String, internal val layout: Workb
 
 internal class LegacyTargetBlock(path: String) : LegacyBaseBlock(path, Material.WOOD, SoundType.WOOD) {
     init {
-        setTickRandomly(true)
+        defaultState = blockState.baseState
+            .withProperty(FACING, EnumFacing.NORTH)
+            .withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER)
+            .withProperty(STAND, true)
     }
 
-    override fun createNewTileEntity(worldIn: World, meta: Int): TileEntity = TargetTileEntity()
+    override fun createBlockState(): BlockStateContainer = BlockStateContainer(this, FACING, HALF, STAND)
 
-    override fun onBlockActivated(
+    override fun getMetaFromState(state: IBlockState): Int {
+        var meta = state.getValue(FACING).horizontalIndex
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) meta = meta or 4
+        if (!state.getValue(STAND)) meta = meta or 8
+        return meta
+    }
+
+    override fun getStateFromMeta(meta: Int): IBlockState =
+        defaultState
+            .withProperty(FACING, EnumFacing.byHorizontalIndex(meta and 3))
+            .withProperty(
+                HALF,
+                if (meta and 4 != 0) BlockDoublePlant.EnumBlockHalf.UPPER else BlockDoublePlant.EnumBlockHalf.LOWER,
+            )
+            .withProperty(STAND, meta and 8 == 0)
+
+    override fun withRotation(state: IBlockState, rot: Rotation): IBlockState =
+        state.withProperty(FACING, rot.rotate(state.getValue(FACING)))
+
+    override fun withMirror(state: IBlockState, mirrorIn: Mirror): IBlockState =
+        state.withProperty(FACING, mirrorIn.mirror(state.getValue(FACING)))
+
+    override fun getRenderType(state: IBlockState): EnumBlockRenderType = EnumBlockRenderType.INVISIBLE
+
+    override fun createNewTileEntity(worldIn: World, meta: Int): TileEntity? =
+        if (meta and 4 == 0) TargetTileEntity() else null
+
+    override fun canPlaceBlockAt(worldIn: World, pos: BlockPos): Boolean =
+        super.canPlaceBlockAt(worldIn, pos) &&
+            worldIn.getBlockState(pos).block.isReplaceable(worldIn, pos) &&
+            worldIn.getBlockState(pos.up()).block.isReplaceable(worldIn, pos.up())
+
+    override fun onBlockPlacedBy(
         worldIn: World,
         pos: BlockPos,
         state: IBlockState,
-        playerIn: EntityPlayer,
-        hand: EnumHand,
-        facing: EnumFacing,
-        hitX: Float,
-        hitY: Float,
-        hitZ: Float,
-    ): Boolean {
-        if (worldIn.isRemote) {
-            return true
+        placer: EntityLivingBase?,
+        stack: ItemStack,
+    ) {
+        if (worldIn.isRemote) return
+        val facing = (placer as? EntityPlayer)?.horizontalFacing ?: EnumFacing.NORTH
+        val lower = state
+            .withProperty(FACING, facing)
+            .withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER)
+            .withProperty(STAND, true)
+        worldIn.setBlockState(pos, lower, 3)
+        worldIn.setBlockState(pos.up(), lower.withProperty(HALF, BlockDoublePlant.EnumBlockHalf.UPPER), 3)
+        if (stack.hasDisplayName()) {
+            (worldIn.getTileEntity(pos) as? TargetTileEntity)?.ownerName = stack.displayName
         }
-        trigger(worldIn, pos, state)
-        return true
+        worldIn.notifyBlockUpdate(pos, lower, lower, 3)
     }
 
-    /** 被子弹击中时触发（与上游 TargetBlock.onProjectileHit 一致）。 */
-    internal fun onBulletHit(worldIn: World, pos: BlockPos, state: IBlockState): Unit {
-        if (worldIn.isRemote) {
-            return
+    override fun getDrops(
+        blockAccess: IBlockAccess,
+        pos: BlockPos,
+        state: IBlockState,
+        fortune: Int,
+    ): List<ItemStack> {
+        // 上半格不掉落；整座靶子只在下半格结算一次。
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) {
+            return emptyList()
         }
-        trigger(worldIn, pos, state)
+        return super.getDrops(blockAccess, pos, state, fortune)
     }
 
-    private fun trigger(worldIn: World, pos: BlockPos, state: IBlockState): Unit {
-        val tile = worldIn.getTileEntity(pos) as? TargetTileEntity ?: return
-        tile.trigger()
-        worldIn.notifyBlockUpdate(pos, state, state, 3)
-        worldIn.notifyNeighborsOfStateChange(pos, this, false)
-        worldIn.playSound(null, pos, LegacySoundEvents.TARGET_BLOCK_HIT, SoundCategory.BLOCKS, 1.0f, 1.0f)
-        worldIn.scheduleUpdate(pos, this, 40)
+    override fun breakBlock(worldIn: World, pos: BlockPos, state: IBlockState) {
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.LOWER) {
+            removeIfSame(worldIn, pos.up())
+        } else {
+            val lowerPos = pos.down()
+            val lowerState = worldIn.getBlockState(lowerPos)
+            if (lowerState.block === this) {
+                worldIn.setBlockToAir(lowerPos)
+                dropBlockAsItem(worldIn, lowerPos, lowerState, 0)
+            }
+        }
+        super.breakBlock(worldIn, pos, state)
     }
+
+    override fun neighborChanged(
+        state: IBlockState,
+        worldIn: World,
+        pos: BlockPos,
+        blockIn: net.minecraft.block.Block,
+        fromPos: BlockPos,
+    ) {
+        if (worldIn.isRemote) return
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.LOWER) {
+            val above = worldIn.getBlockState(pos.up())
+            if (above.block !== this || above.getValue(HALF) != BlockDoublePlant.EnumBlockHalf.UPPER) {
+                worldIn.setBlockToAir(pos)
+                dropBlockAsItem(worldIn, pos, state, 0)
+            }
+        } else {
+            val below = worldIn.getBlockState(pos.down())
+            if (below.block !== this || below.getValue(HALF) != BlockDoublePlant.EnumBlockHalf.LOWER) {
+                worldIn.setBlockToAir(pos)
+                dropBlockAsItem(worldIn, pos, state.withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER), 0)
+            }
+        }
+    }
+
+    override fun getBoundingBox(state: IBlockState, source: IBlockAccess, pos: BlockPos): AxisAlignedBB =
+        resolveShape(state, state.getValue(FACING))
+
+    override fun getCollisionBoundingBox(
+        state: IBlockState,
+        worldIn: IBlockAccess,
+        pos: BlockPos,
+    ): AxisAlignedBB? = resolveShape(state, state.getValue(FACING))
+
+    override fun isFullCube(state: IBlockState): Boolean = false
+
+    override fun isOpaqueCube(state: IBlockState): Boolean = false
 
     override fun canProvidePower(state: IBlockState): Boolean = true
 
-    override fun getWeakPower(state: IBlockState, blockAccess: net.minecraft.world.IBlockAccess, pos: BlockPos, side: EnumFacing): Int {
-        val tile = blockAccess.getTileEntity(pos) as? TargetTileEntity ?: return 0
-        return if (tile.triggered) 15 else 0
+    override fun getWeakPower(
+        state: IBlockState,
+        blockAccess: IBlockAccess,
+        pos: BlockPos,
+        side: EnumFacing,
+    ): Int = tileAt(blockAccess, pos, state)?.power ?: 0
+
+    override fun getStrongPower(
+        state: IBlockState,
+        blockAccess: IBlockAccess,
+        pos: BlockPos,
+        side: EnumFacing,
+    ): Int = getWeakPower(state, blockAccess, pos, side)
+
+    override fun updateTick(worldIn: World, pos: BlockPos, state: IBlockState, rand: Random) {
+        if (worldIn.isRemote) return
+        val lowerPos = if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) pos.down() else pos
+        val lowerState = worldIn.getBlockState(lowerPos)
+        if (lowerState.block !== this || lowerState.getValue(STAND)) return
+        (worldIn.getTileEntity(lowerPos) as? TargetTileEntity)?.reset()
+        worldIn.setBlockState(lowerPos, lowerState.withProperty(STAND, true), 3)
+        val upperPos = lowerPos.up()
+        val upperState = worldIn.getBlockState(upperPos)
+        if (upperState.block === this) {
+            worldIn.setBlockState(upperPos, upperState.withProperty(STAND, true), 3)
+        }
+        worldIn.notifyBlockUpdate(lowerPos, lowerState, lowerState.withProperty(STAND, true), 3)
+        worldIn.notifyNeighborsOfStateChange(lowerPos, this, false)
     }
 
-    override fun getStrongPower(state: IBlockState, blockAccess: net.minecraft.world.IBlockAccess, pos: BlockPos, side: EnumFacing): Int =
-        getWeakPower(state, blockAccess, pos, side)
-
-    override fun updateTick(worldIn: World, pos: BlockPos, state: IBlockState, rand: Random): Unit {
-        val tile = worldIn.getTileEntity(pos) as? TargetTileEntity ?: return
-        if (tile.triggered) {
-            tile.reset()
-            worldIn.notifyBlockUpdate(pos, state, state, 3)
-            worldIn.notifyNeighborsOfStateChange(pos, this, false)
+    /**
+     * 子弹命中。与上游 TargetBlock.onProjectileReed 一致：只有命中正面
+     * （命中面法线朝外且与 FACING 相反）且靶子站立时才触发；红石强度按命中点离靶心距离衰减。
+     */
+    internal fun onBulletHit(
+        worldIn: World,
+        pos: BlockPos,
+        state: IBlockState,
+        hitVec: Vec3d,
+        side: EnumFacing,
+        damage: Float,
+        shooter: EntityPlayer?,
+    ): Unit {
+        if (worldIn.isRemote) return
+        if (side.opposite != state.getValue(FACING)) return
+        if (!state.getValue(STAND)) return
+        val lowerPos = if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) pos.down() else pos
+        val lowerState = worldIn.getBlockState(lowerPos)
+        if (lowerState.block !== this || !lowerState.getValue(STAND)) return
+        val tile = worldIn.getTileEntity(lowerPos) as? TargetTileEntity ?: return
+        val isUpper = state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER
+        tile.power = com.tacz.legacy.common.block.TargetLogic.redstoneStrength(
+            hitVec.x - lowerPos.x,
+            hitVec.y - lowerPos.y,
+            hitVec.z - lowerPos.z,
+            side.axis.ordinal,
+            isUpper,
+        )
+        tile.trigger()
+        worldIn.setBlockState(lowerPos, lowerState.withProperty(STAND, false), 3)
+        val upperPos = lowerPos.up()
+        val upperState = worldIn.getBlockState(upperPos)
+        if (upperState.block === this) {
+            worldIn.setBlockState(upperPos, upperState.withProperty(STAND, false), 3)
         }
+        worldIn.notifyBlockUpdate(lowerPos, lowerState, lowerState.withProperty(STAND, false), 3)
+        worldIn.notifyNeighborsOfStateChange(lowerPos, this, false)
+        worldIn.playSound(
+            null,
+            lowerPos,
+            LegacySoundEvents.TARGET_BLOCK_HIT,
+            SoundCategory.BLOCKS,
+            1.0f,
+            0.9f + worldIn.rand.nextFloat() * 0.1f,
+        )
+        worldIn.scheduleUpdate(lowerPos, this, com.tacz.legacy.common.block.TargetLogic.RESET_TIME_TICKS)
+        if (shooter is net.minecraft.entity.player.EntityPlayerMP) {
+            val distance = hitVec.distanceTo(Vec3d(shooter.posX, shooter.posY + shooter.eyeHeight, shooter.posZ))
+            shooter.sendStatusMessage(
+                net.minecraft.util.text.TextComponentTranslation(
+                    "message.tacz.target_minecart.hit",
+                    String.format("%.1f", damage),
+                    String.format("%.2f", distance),
+                ),
+                true,
+            )
+        }
+    }
+
+    private fun resolveShape(state: IBlockState, facing: EnumFacing): AxisAlignedBB {
+        val upper = state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER
+        if (upper) {
+            if (!state.getValue(STAND)) {
+                return net.minecraft.block.Block.NULL_AABB ?: AxisAlignedBB(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            }
+            return if (facing.axis == EnumFacing.Axis.X) {
+                AxisAlignedBB(6.0 / 16, 0.0, 2.0 / 16, 10.0 / 16, 1.0, 14.0 / 16)
+            } else {
+                AxisAlignedBB(2.0 / 16, 0.0, 6.0 / 16, 14.0 / 16, 1.0, 10.0 / 16)
+            }
+        }
+        if (!state.getValue(STAND)) {
+            return AxisAlignedBB(6.0 / 16, 0.0, 6.0 / 16, 10.0 / 16, 4.0 / 16, 10.0 / 16)
+        }
+        return if (facing.axis == EnumFacing.Axis.X) {
+            AxisAlignedBB(6.0 / 16, 0.0, 2.0 / 16, 10.0 / 16, 1.0, 14.0 / 16)
+        } else {
+            AxisAlignedBB(2.0 / 16, 0.0, 6.0 / 16, 14.0 / 16, 1.0, 10.0 / 16)
+        }
+    }
+
+    private fun tileAt(blockAccess: IBlockAccess, pos: BlockPos, state: IBlockState): TargetTileEntity? {
+        val lowerPos = if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) pos.down() else pos
+        return blockAccess.getTileEntity(lowerPos) as? TargetTileEntity
+    }
+
+    private fun removeIfSame(worldIn: World, pos: BlockPos) {
+        val state = worldIn.getBlockState(pos)
+        if (state.block === this) {
+            worldIn.setBlockToAir(pos)
+        }
+    }
+
+    internal companion object {
+        internal val FACING: PropertyDirection = BlockHorizontal.FACING
+        internal val HALF: PropertyEnum<BlockDoublePlant.EnumBlockHalf> =
+            PropertyEnum.create("half", BlockDoublePlant.EnumBlockHalf::class.java)
+        internal val STAND: PropertyBool = PropertyBool.create("stand")
     }
 }
 
@@ -417,9 +632,114 @@ internal class LegacyStatueBlock(path: String) : LegacyBaseBlock(path, Material.
     init {
         setHardness(3.0f)
         setResistance(6.0f)
+        defaultState = blockState.baseState
+            .withProperty(FACING, EnumFacing.NORTH)
+            .withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER)
     }
 
-    override fun createNewTileEntity(worldIn: World, meta: Int): TileEntity = StatueTileEntity()
+    override fun createBlockState(): BlockStateContainer = BlockStateContainer(this, FACING, HALF)
+
+    override fun getMetaFromState(state: IBlockState): Int {
+        var meta = state.getValue(FACING).horizontalIndex
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) meta = meta or 4
+        return meta
+    }
+
+    override fun getStateFromMeta(meta: Int): IBlockState =
+        defaultState
+            .withProperty(FACING, EnumFacing.byHorizontalIndex(meta and 3))
+            .withProperty(
+                HALF,
+                if (meta and 4 != 0) BlockDoublePlant.EnumBlockHalf.UPPER else BlockDoublePlant.EnumBlockHalf.LOWER,
+            )
+
+    override fun withRotation(state: IBlockState, rot: Rotation): IBlockState =
+        state.withProperty(FACING, rot.rotate(state.getValue(FACING)))
+
+    override fun withMirror(state: IBlockState, mirrorIn: Mirror): IBlockState =
+        state.withProperty(FACING, mirrorIn.mirror(state.getValue(FACING)))
+
+    override fun getRenderType(state: IBlockState): EnumBlockRenderType = EnumBlockRenderType.INVISIBLE
+
+    override fun createNewTileEntity(worldIn: World, meta: Int): TileEntity? =
+        if (meta and 4 == 0) StatueTileEntity() else null
+
+    override fun canPlaceBlockAt(worldIn: World, pos: BlockPos): Boolean =
+        super.canPlaceBlockAt(worldIn, pos) &&
+            worldIn.getBlockState(pos).block.isReplaceable(worldIn, pos) &&
+            worldIn.getBlockState(pos.up()).block.isReplaceable(worldIn, pos.up())
+
+    override fun onBlockPlacedBy(
+        worldIn: World,
+        pos: BlockPos,
+        state: IBlockState,
+        placer: EntityLivingBase?,
+        stack: ItemStack,
+    ) {
+        if (worldIn.isRemote) return
+        val facing = (placer as? EntityPlayer)?.horizontalFacing ?: EnumFacing.NORTH
+        val lower = state
+            .withProperty(FACING, facing)
+            .withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER)
+        worldIn.setBlockState(pos, lower, 3)
+        worldIn.setBlockState(pos.up(), lower.withProperty(HALF, BlockDoublePlant.EnumBlockHalf.UPPER), 3)
+    }
+
+    override fun breakBlock(worldIn: World, pos: BlockPos, state: IBlockState) {
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.LOWER) {
+            removeIfSame(worldIn, pos.up())
+        } else {
+            val lowerPos = pos.down()
+            val lowerState = worldIn.getBlockState(lowerPos)
+            if (lowerState.block === this) {
+                dropStored(worldIn, lowerPos)
+                worldIn.setBlockToAir(lowerPos)
+                dropBlockAsItem(worldIn, lowerPos, lowerState, 0)
+            }
+        }
+        super.breakBlock(worldIn, pos, state)
+    }
+
+    override fun getDrops(
+        blockAccess: IBlockAccess,
+        pos: BlockPos,
+        state: IBlockState,
+        fortune: Int,
+    ): MutableList<ItemStack> {
+        // 上半格不掉落；整座石像只在下半格结算一次（含手中枪械）。
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) {
+            return mutableListOf()
+        }
+        val drops = super.getDrops(blockAccess, pos, state, fortune)
+        val tile = blockAccess.getTileEntity(pos) as? StatueTileEntity
+        if (tile != null && !tile.storedItem.isEmpty) {
+            drops.add(tile.storedItem.copy())
+        }
+        return drops
+    }
+
+    override fun neighborChanged(
+        state: IBlockState,
+        worldIn: World,
+        pos: BlockPos,
+        blockIn: net.minecraft.block.Block,
+        fromPos: BlockPos,
+    ) {
+        if (worldIn.isRemote) return
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.LOWER) {
+            val above = worldIn.getBlockState(pos.up())
+            if (above.block !== this || above.getValue(HALF) != BlockDoublePlant.EnumBlockHalf.UPPER) {
+                worldIn.setBlockToAir(pos)
+                dropBlockAsItem(worldIn, pos, state, 0)
+            }
+        } else {
+            val below = worldIn.getBlockState(pos.down())
+            if (below.block !== this || below.getValue(HALF) != BlockDoublePlant.EnumBlockHalf.LOWER) {
+                worldIn.setBlockToAir(pos)
+                dropBlockAsItem(worldIn, pos, state.withProperty(HALF, BlockDoublePlant.EnumBlockHalf.LOWER), 0)
+            }
+        }
+    }
 
     override fun onBlockActivated(
         worldIn: World,
@@ -435,31 +755,75 @@ internal class LegacyStatueBlock(path: String) : LegacyBaseBlock(path, Material.
         if (worldIn.isRemote) {
             return true
         }
-        val tile = worldIn.getTileEntity(pos) as? StatueTileEntity ?: return true
+        val lowerPos = resolveLowerPos(pos, state)
+        val tile = worldIn.getTileEntity(lowerPos) as? StatueTileEntity ?: return true
         val held = playerIn.getHeldItem(hand)
-        if (!held.isEmpty && tile.storedItem.isEmpty) {
+        if (!held.isEmpty && held.item is com.tacz.legacy.api.item.IGun && tile.storedItem.isEmpty) {
             val copy = held.copy()
             copy.count = 1
             tile.store(copy)
             held.shrink(1)
-            worldIn.playSound(null, pos, SoundEvents.ENTITY_ITEMFRAME_ADD_ITEM, SoundCategory.BLOCKS, 1.0f, 1.0f)
+            // S7（§9.3）：进度 tacz:display_gun_placed。
+            (playerIn as? net.minecraft.entity.player.EntityPlayerMP)?.let {
+                registryName?.let { id ->
+                    com.tacz.legacy.common.advancement.DisplayGunPlacedTrigger.get().trigger(it, id, copy)
+                }
+            }
+            worldIn.playSound(null, lowerPos, SoundEvents.ENTITY_ITEMFRAME_ADD_ITEM, SoundCategory.BLOCKS, 1.0f, 1.0f)
+            notifyBoth(worldIn, lowerPos)
             return true
         }
         if (held.isEmpty && !tile.storedItem.isEmpty) {
-            InventoryHelper.spawnItemStack(worldIn, pos.x + 0.5, pos.y + 1.0, pos.z + 0.5, tile.storedItem.copy())
+            InventoryHelper.spawnItemStack(worldIn, lowerPos.x + 0.5, lowerPos.y + 1.0, lowerPos.z + 0.5, tile.storedItem.copy())
             tile.clear()
-            worldIn.playSound(null, pos, SoundEvents.ENTITY_ITEMFRAME_REMOVE_ITEM, SoundCategory.BLOCKS, 1.0f, 1.0f)
+            worldIn.playSound(null, lowerPos, SoundEvents.ENTITY_ITEMFRAME_REMOVE_ITEM, SoundCategory.BLOCKS, 1.0f, 1.0f)
+            notifyBoth(worldIn, lowerPos)
             return true
         }
         return true
     }
 
-    override fun breakBlock(worldIn: World, pos: BlockPos, state: IBlockState): Unit {
-        val tile = worldIn.getTileEntity(pos) as? StatueTileEntity
-        if (tile != null && !tile.storedItem.isEmpty) {
-            InventoryHelper.spawnItemStack(worldIn, pos.x + 0.5, pos.y + 1.0, pos.z + 0.5, tile.storedItem.copy())
+    override fun isFullCube(state: IBlockState): Boolean = false
+
+    override fun isOpaqueCube(state: IBlockState): Boolean = false
+
+    private fun resolveLowerPos(pos: BlockPos, state: IBlockState): BlockPos =
+        if (state.getValue(HALF) == BlockDoublePlant.EnumBlockHalf.UPPER) pos.down() else pos
+
+    private fun notifyBoth(worldIn: World, lowerPos: BlockPos) {
+        val state = worldIn.getBlockState(lowerPos)
+        worldIn.notifyBlockUpdate(lowerPos, state, state, 3)
+        val upperPos = lowerPos.up()
+        val upperState = worldIn.getBlockState(upperPos)
+        if (upperState.block === this) {
+            worldIn.notifyBlockUpdate(upperPos, upperState, upperState, 3)
+        }
+    }
+
+    private fun dropStored(worldIn: World, lowerPos: BlockPos) {
+        val tile = worldIn.getTileEntity(lowerPos) as? StatueTileEntity ?: return
+        if (!tile.storedItem.isEmpty) {
+            InventoryHelper.spawnItemStack(
+                worldIn,
+                lowerPos.x + 0.5,
+                lowerPos.y + 1.0,
+                lowerPos.z + 0.5,
+                tile.storedItem.copy(),
+            )
             tile.clear()
         }
-        super.breakBlock(worldIn, pos, state)
+    }
+
+    private fun removeIfSame(worldIn: World, pos: BlockPos) {
+        val state = worldIn.getBlockState(pos)
+        if (state.block === this) {
+            worldIn.setBlockToAir(pos)
+        }
+    }
+
+    internal companion object {
+        internal val FACING: PropertyDirection = BlockHorizontal.FACING
+        internal val HALF: PropertyEnum<BlockDoublePlant.EnumBlockHalf> =
+            PropertyEnum.create("half", BlockDoublePlant.EnumBlockHalf::class.java)
     }
 }

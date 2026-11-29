@@ -72,6 +72,34 @@ public object GunDataAccessor {
         val data = TACZGunPropertyResolver.attachmentDataFor(snapshot, attachmentId, exclusiveMap) ?: return 0
         return data.extendedMagLevel.coerceIn(0, 3)
     }
+    /**
+     * CL05：有效弹匣容量（含扩容配件；对齐上游 AttachmentDataUtils#getAmmoCountWithAttachment）。
+     */
+    @JvmStatic
+    public fun getAmmoCapacityWithAttachment(stack: ItemStack): Int {
+        return com.tacz.legacy.common.application.refit.LegacyGunRefitRuntime.computeAmmoCapacity(stack)
+    }
+
+    /**
+     * CL01：测距/弹道预测使用的有效初速（m/s，已含 fire_mode 差值、配件 ammo_speed 与全局倍率）。
+     *
+     * 与 `LivingEntityShoot`/`TACZGunScriptAPI` 的实际开火路径同源，不另造一套聚合公式；
+     * 调用方自行除以 20 得到每 tick 速度。
+     */
+    @JvmStatic
+    public fun getEffectiveAmmoSpeedPerSecond(gunItem: ItemStack, iGun: IGun, gunData: GunCombatData): Float {
+        val bulletData = gunData.bulletData
+        val fireMode = iGun.getFireMode(gunItem)
+        val base = bulletData.speed + (gunData.fireModeAdjusts[fireMode]?.ammoSpeed ?: 0f)
+        val modifiers = TACZGunPropertyResolver.collectAttachmentModifiers(gunItem, iGun)
+        val modified = if (modifiers != null && modifiers.ammoSpeed.isNotEmpty()) {
+            TACZAttachmentModifierRegistry.evalNumeric(modifiers.ammoSpeed, base.toDouble()).toFloat()
+        } else {
+            base
+        }
+        return (modified * com.tacz.legacy.common.config.LegacyConfigManager.common.globalBulletSpeedModifier).toFloat()
+    }
+
 }
 
 /**
@@ -85,6 +113,14 @@ public class GunCombatData private constructor(
     public val silenceSoundMultiplier: Float,
     public val canSlide: Boolean,
     public val canCrawl: Boolean,
+    /** 对齐上游 GunData.allow_ammo_unload：有脚本的枪是否仍允许主动卸弹。 */
+    public val allowAmmoUnload: Boolean,
+    /** 对齐上游 GunData.force_aim_exit_on_reload：换弹开始时强制退出瞄准。 */
+    public val forceAimExitOnReload: Boolean,
+    /** 对齐上游 GunData.force_aim_exit_on_bolt：拉栓开始时强制退出瞄准。 */
+    public val forceAimExitOnBolt: Boolean,
+    /** 对齐上游 GunData.recoil_push：射击后的物理推进四态数据。 */
+    public val recoilPush: GunRecoilPushData?,
     public val boltType: BoltType,
     public val drawTimeS: Float,
     public val putAwayTimeS: Float,
@@ -105,6 +141,7 @@ public class GunCombatData private constructor(
     public val hasHeatData: Boolean,
     public val heatMax: Float,
     public val heatPerShot: Float,
+    public val heatInventoryCoolingPerTick: Float,
     public val heatCoolingMultiplier: Float,
     public val heatCoolingDelayMs: Long,
     public val heatOverHeatTimeMs: Long,
@@ -164,13 +201,45 @@ public class GunCombatData private constructor(
         return (burstMinInterval * 1000f).toLong()
     }
 
+    /**
+     * CL04：动画状态机查询有效射击间隔（含配件 rpm modifier 与 heat 倍率），
+     * 与实射冷却 `LegacyClientShootCoordinator/ LivingEntityShoot` 共用同一计算。
+     */
+    public fun getShootIntervalMs(stack: ItemStack, iGun: IGun, fireMode: FireMode): Long {
+        val rpmModifiers = TACZGunPropertyResolver.collectGunNumericModifiers(stack, iGun, "rpm")
+        val heatRpmMultiplier = TACZGunPropertyResolver.resolveHeatRpmModifier(stack, iGun, this)
+        return getShootIntervalMs(fireMode, rpmModifiers, heatRpmMultiplier)
+    }
+
     public fun getBurstShootIntervalMs(): Long = burstShootIntervalMillis
 
     public fun isContinuousBurst(): Boolean = burstContinuousShoot
 
     public fun canSlide(): Boolean = canSlide
 
+    /**
+     * 对齐上游 CommonGunIndex.canUnloadAmmo()：
+     * 无限供弹与 fuel / inventory 供弹不支持主动卸弹；声明了脚本的枪默认关闭，
+     * 只有 allow_ammo_unload 或脚本提供 unload_ammo 时才允许。
+     */
+    public fun canUnloadAmmo(hasUnloadAmmoScript: Boolean): Boolean =
+        canUnloadAmmo(isReloadInfinite, reloadType, scriptId != null, allowAmmoUnload, hasUnloadAmmoScript)
+
     public companion object {
+        @JvmStatic
+        public fun canUnloadAmmo(
+            isReloadInfinite: Boolean,
+            reloadType: String,
+            hasScript: Boolean,
+            allowAmmoUnload: Boolean,
+            hasUnloadAmmoScript: Boolean,
+        ): Boolean {
+            if (isReloadInfinite) return false
+            if (reloadType.equals("fuel", ignoreCase = true)) return false
+            if (reloadType.equals("inventory", ignoreCase = true)) return false
+            return !hasScript || allowAmmoUnload || hasUnloadAmmoScript
+        }
+
         internal fun fromRawJson(raw: JsonObject, def: TACZGunDataDefinition): GunCombatData {
             val bolt = raw.getAsJsonPrimitive("bolt")?.asString?.let { name ->
                 try { BoltType.valueOf(name.uppercase()) } catch (_: Exception) { BoltType.OPEN_BOLT }
@@ -181,6 +250,11 @@ public class GunCombatData private constructor(
             val canCrawl = raw.getAsJsonPrimitive("can_crawl")?.asBoolean
                 ?: raw.getAsJsonPrimitive("canCrawl")?.asBoolean
                 ?: true
+            // 1.2.0 新增的 gun data 字段（默认值抄上游 GunData）
+            val allowAmmoUnload = raw.getAsJsonPrimitive("allow_ammo_unload")?.asBoolean ?: false
+            val forceAimExitOnReload = raw.getAsJsonPrimitive("force_aim_exit_on_reload")?.asBoolean ?: false
+            val forceAimExitOnBolt = raw.getAsJsonPrimitive("force_aim_exit_on_bolt")?.asBoolean ?: false
+            val recoilPush = raw.safeGetObject("recoil_push")?.let(GunRecoilPushData::fromJson)
             val fireSound = raw.safeGetObject("fire_sound")
             val fireSoundMultiplier = fireSound?.getAsJsonPrimitive("fire_multiplier")?.asFloat ?: 1.0f
             val silenceSoundMultiplier = fireSound?.getAsJsonPrimitive("silence_multiplier")?.asFloat ?: 1.0f
@@ -252,6 +326,7 @@ public class GunCombatData private constructor(
             val hasHeat = heatObj != null
             val heatMax = heatObj?.getAsJsonPrimitive("max")?.asFloat ?: 100.0f
             val heatPerShot = heatObj?.getAsJsonPrimitive("per_shot")?.asFloat ?: 3.0f
+            val heatInventoryCoolingPerTick = heatObj?.getAsJsonPrimitive("inventory_cooling_per_tick")?.asFloat ?: 0.0f
             val heatCoolingMultiplier = heatObj?.getAsJsonPrimitive("cooling_multiplier")?.asFloat ?: 1.0f
             val heatCoolingDelayMs = heatObj?.getAsJsonPrimitive("cooling_delay")?.asLong ?: 1000L
             val heatOverHeatTimeMs = heatObj?.getAsJsonPrimitive("over_heat_time")?.asLong ?: 3000L
@@ -408,6 +483,10 @@ public class GunCombatData private constructor(
                 silenceSoundMultiplier = silenceSoundMultiplier,
                 canSlide = canSlide,
                 canCrawl = canCrawl,
+                allowAmmoUnload = allowAmmoUnload,
+                forceAimExitOnReload = forceAimExitOnReload,
+                forceAimExitOnBolt = forceAimExitOnBolt,
+                recoilPush = recoilPush,
                 boltType = bolt,
                 drawTimeS = drawTime,
                 putAwayTimeS = putAwayTime,
@@ -428,6 +507,7 @@ public class GunCombatData private constructor(
                 hasHeatData = hasHeat,
                 heatMax = heatMax,
                 heatPerShot = heatPerShot,
+                heatInventoryCoolingPerTick = heatInventoryCoolingPerTick,
                 heatCoolingMultiplier = heatCoolingMultiplier,
                 heatCoolingDelayMs = heatCoolingDelayMs,
                 heatOverHeatTimeMs = heatOverHeatTimeMs,
@@ -457,6 +537,70 @@ public enum class BoltType {
     CLOSED_BOLT,
     MANUAL_ACTION,
 }
+
+/**
+ * 射击后的物理推进数据。对齐上游 GunRecoilPushData：
+ * 四态强度（地面/空中/潜行/趴下）、是否按弹丸数叠加、弹丸倍率，最终 clamp 到 0..4。
+ */
+public class GunRecoilPushData(
+    private val groundStrength: Double = 0.0,
+    private val airStrength: Double = 0.0,
+    private val sneakStrength: Double? = null,
+    private val crawlStrength: Double? = null,
+    public val perProjectile: Boolean = false,
+    private val projectileMultiplier: Double = 1.0,
+) {
+    public fun getGroundStrength(): Double = clampStrength(groundStrength)
+
+    public fun getAirStrength(): Double = clampStrength(airStrength)
+
+    public fun getSneakStrength(): Double = clampStrength(sneakStrength ?: groundStrength)
+
+    public fun getCrawlStrength(): Double = clampStrength(crawlStrength ?: groundStrength)
+
+    public fun getProjectileMultiplier(): Double = projectileMultiplier.coerceAtLeast(0.0)
+
+    /**
+     * 对齐上游 getFinalStrength(onGround, sneaking, crawling, bulletAmount)。
+     * 顺序：空中 → 趴下 → 潜行 → 地面；per_projectile 时乘 max(bulletAmount, 1) * projectile_multiplier。
+     */
+    public fun getFinalStrength(onGround: Boolean, sneaking: Boolean, crawling: Boolean, bulletAmount: Int): Double {
+        var strength = when {
+            !onGround -> getAirStrength()
+            crawling -> getCrawlStrength()
+            sneaking -> getSneakStrength()
+            else -> getGroundStrength()
+        }
+        if (perProjectile) {
+            strength *= maxOf(bulletAmount, 1) * getProjectileMultiplier()
+        }
+        return clampStrength(strength)
+    }
+
+    public companion object {
+        public const val MAX_RECOIL_PUSH_STRENGTH: Double = 4.0
+
+        @JvmStatic
+        public fun fromJson(json: JsonObject): GunRecoilPushData = GunRecoilPushData(
+            groundStrength = json.doubleOr("ground_strength", 0.0),
+            airStrength = json.doubleOr("air_strength", 0.0),
+            sneakStrength = json.nullableDoubleOr("sneak_strength"),
+            crawlStrength = json.nullableDoubleOr("crawl_strength"),
+            perProjectile = json.get("per_projectile")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+            projectileMultiplier = json.doubleOr("projectile_multiplier", 1.0),
+        )
+
+        private fun clampStrength(strength: Double): Double =
+            strength.coerceIn(0.0, MAX_RECOIL_PUSH_STRENGTH)
+
+        private fun JsonObject.doubleOr(key: String, fallback: Double): Double =
+            get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble ?: fallback
+
+        private fun JsonObject.nullableDoubleOr(key: String): Double? =
+            get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
+    }
+}
+
 
 /**
  * 充能射击数据（对齐原版 ChargeData）。
@@ -662,4 +806,17 @@ public class BulletCombatData(
 
     /** 计算子弹生存 tick 数 */
     public fun getLifeTicks(): Int = (lifeSecond * 20).toInt().coerceAtLeast(1)
+
+    public companion object {
+        /**
+         * DATA-03：把“m/s 概念值”换算成每 tick 飞行速度。
+         *
+         * 对齐上游 `ModernKineticGunScriptAPI#shootOnce`：`speed`（已叠加 fire_mode 差值并
+         * eval 配件 modifier，m/s）先乘全局 `GLOBAL_BULLET_SPEED_MODIFIER`，再除以 20。
+         * 本侧保留既有 0.1 下限，避免零速数据生成永远不动的子弹实体。
+         */
+        @JvmStatic
+        public fun toProcessedSpeed(speedPerSecond: Float, globalSpeedMultiplier: Float): Float =
+            (speedPerSecond * globalSpeedMultiplier / 20.0f).coerceAtLeast(0.1f)
+    }
 }

@@ -11,6 +11,14 @@ internal object LegacyGuiHandler : IGuiHandler {
     override fun getServerGuiElement(id: Int, player: EntityPlayer, world: World, x: Int, y: Int, z: Int): Any? {
         return when (id) {
             LegacyGuiIds.GUN_SMITH_TABLE -> GunSmithTableContainer(player.inventory, world, BlockPos(x, y, z))
+            LegacyGuiIds.AMMO_STORAGE -> {
+                val tileEntity = world.getTileEntity(BlockPos(x, y, z))
+                if (tileEntity is com.tacz.legacy.common.block.entity.AmmoStorageTileEntity) {
+                    com.tacz.legacy.common.inventory.AmmoStorageContainer(player.inventory, tileEntity)
+                } else {
+                    null
+                }
+            }
             else -> null
         }
     }

@@ -46,7 +46,9 @@ public class ClientMessagePlayerShoot() : IMessage, IMessageHandler<ClientMessag
         ctx.serverHandler.player.serverWorld.addScheduledTask {
             val operator = IGunOperator.fromLivingEntity(player)
             val heldGunId = (player.heldItemMainhand.item as? IGun)?.getGunId(player.heldItemMainhand)
-            val result = operator.shoot(Supplier { message.pitch }, Supplier { message.yaw }, message.timestamp, message.chargeProgress)
+            // G2：客户端射击消息总是带 charge 上下文（chargeProgress 可能是 0），
+            // 服务端据此走 isChargeProgressReasonable 完整校验（finite/下限/elapsed 上限）。
+            val result = operator.shoot(Supplier { message.pitch }, Supplier { message.yaw }, message.timestamp, message.chargeProgress, hasChargeContext = true)
             if (FocusedSmokeRuntime.enabled) {
                 TACZLegacy.logger.info(
                     "[FocusedSmoke] SERVER_SHOOT_RESULT gun={} result={} timestamp={} baseTimestamp={} currentGunPresent={}",

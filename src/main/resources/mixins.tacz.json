@@ -7,7 +7,9 @@
   "priority": 1000,
   "mixins": [
     "LivingEntityMixin",
-    "ContainerMixin"
+    "KilledTriggerMixin",
+    "ContainerMixin",
+    "EntityLivingBaseAccessor"
   ],
   "client": [
     "client.EntityRendererMixin",
@@ -15,7 +17,7 @@
     "client.MinecraftInvoker",
     "client.MinecraftMixin",
     "client.ItemRendererMixin",
-    "client.ModelBipedGunPoseMixin"
+    "client.ModelBipedGunPoseMixin",
   ],
   "server": []
 }

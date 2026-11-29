@@ -21,8 +21,37 @@
 					"pivot": [0.00625, 1.375, 2.3]
 				},
 				{
-					"name": "mag_and_bullet",
+					"name": "mag_and_left",
 					"parent": "root",
+					"pivot": [-0.01875, 1.375, 2.3]
+				},
+				{
+					"name": "lefthand",
+					"parent": "mag_and_left",
+					"pivot": [-6.01875, 19, 0]
+				},
+				{
+					"name": "lefthand_pos",
+					"parent": "lefthand",
+					"pivot": [-0.01875, 8, 0],
+					"cubes": [
+						{
+							"origin": [-8.01875, 8, -2],
+							"size": [4, 12, 4],
+							"uv": {
+								"north": {"uv": [12, 0], "uv_size": [4, 12]},
+								"east": {"uv": [4, 12], "uv_size": [4, 12]},
+								"south": {"uv": [8, 12], "uv_size": [4, 12]},
+								"west": {"uv": [12, 12], "uv_size": [4, 12]},
+								"up": {"uv": [16, 8], "uv_size": [4, 4]},
+								"down": {"uv": [16, 16], "uv_size": [4, -4]}
+							}
+						}
+					]
+				},
+				{
+					"name": "mag_and_bullet",
+					"parent": "mag_and_left",
 					"pivot": [0.00625, 1.375, 2.3]
 				},
 				{
@@ -1041,8 +1070,37 @@
 					]
 				},
 				{
-					"name": "g17",
+					"name": "right_and_gun",
 					"parent": "root",
+					"pivot": [-0.01875, 4, 2]
+				},
+				{
+					"name": "righthand",
+					"parent": "right_and_gun",
+					"pivot": [5.98125, 19, 0]
+				},
+				{
+					"name": "righthand_pos",
+					"parent": "righthand",
+					"pivot": [-0.01875, 8, 0],
+					"cubes": [
+						{
+							"origin": [3.98125, 8, -2],
+							"size": [4, 12, 4],
+							"uv": {
+								"north": {"uv": [0, 0], "uv_size": [4, 12]},
+								"east": {"uv": [4, 0], "uv_size": [4, 12]},
+								"south": {"uv": [8, 0], "uv_size": [4, 12]},
+								"west": {"uv": [0, 12], "uv_size": [4, 12]},
+								"up": {"uv": [16, 0], "uv_size": [4, 4]},
+								"down": {"uv": [16, 8], "uv_size": [4, -4]}
+							}
+						}
+					]
+				},
+				{
+					"name": "g17",
+					"parent": "right_and_gun",
 					"pivot": [-0.01875, 4, 2]
 				},
 				{
@@ -3556,8 +3614,8 @@
 					"pivot": [0.85625, 12, 8.688],
 					"cubes": [
 						{
-							"origin": [-0.19675, 5.843, 3.45],
-							"size": [0.406, 0.062, 0.094],
+							"origin": [-0.1655, 5.85863, 3.45],
+							"size": [0.3435, 0.04638, 0.094],
 							"uv": {
 								"north": {"uv": [0, -1], "uv_size": [0, 0]},
 								"east": {"uv": [340, 144], "uv_size": [2, 2]},
@@ -3583,7 +3641,7 @@
 						},
 						{
 							"origin": [0.13225, 5.906, 3.45],
-							"size": [0.078, 0.094, 0.094],
+							"size": [0.04675, 0.094, 0.094],
 							"uv": {
 								"north": {"uv": [0, -1], "uv_size": [0, 0]},
 								"east": {"uv": [340, 176], "uv_size": [2, 2]},
@@ -3594,8 +3652,8 @@
 							}
 						},
 						{
-							"origin": [-0.19675, 5.906, 3.45],
-							"size": [0.078, 0.094, 0.094],
+							"origin": [-0.1655, 5.906, 3.45],
+							"size": [0.04675, 0.094, 0.094],
 							"uv": {
 								"north": {"uv": [0, -1], "uv_size": [0, 0]},
 								"east": {"uv": [340, 192], "uv_size": [2, 2]},
@@ -3643,7 +3701,7 @@
 				{
 					"name": "constraint",
 					"parent": "g17",
-					"pivot": [0, 6.025, -6.825]
+					"pivot": [0, 6.275, 0.175]
 				},
 				{
 					"name": "shell",
@@ -3654,56 +3712,8 @@
 				{
 					"name": "laser_pos",
 					"parent": "g17",
-					"pivot": [0, 4.125, -3.8125],
+					"pivot": [0, 4.0625, -3.8125],
 					"rotation": [0, 0, -180]
-				},
-				{
-					"name": "lefthand",
-					"parent": "root",
-					"pivot": [-6.01875, 19, 0]
-				},
-				{
-					"name": "lefthand_pos",
-					"parent": "lefthand",
-					"pivot": [-0.01875, 8, 0],
-					"cubes": [
-						{
-							"origin": [-8.01875, 8, -2],
-							"size": [4, 12, 4],
-							"uv": {
-								"north": {"uv": [12, 0], "uv_size": [4, 12]},
-								"east": {"uv": [4, 12], "uv_size": [4, 12]},
-								"south": {"uv": [8, 12], "uv_size": [4, 12]},
-								"west": {"uv": [12, 12], "uv_size": [4, 12]},
-								"up": {"uv": [16, 8], "uv_size": [4, 4]},
-								"down": {"uv": [16, 16], "uv_size": [4, -4]}
-							}
-						}
-					]
-				},
-				{
-					"name": "righthand",
-					"parent": "root",
-					"pivot": [5.98125, 19, 0]
-				},
-				{
-					"name": "righthand_pos",
-					"parent": "righthand",
-					"pivot": [-0.01875, 8, 0],
-					"cubes": [
-						{
-							"origin": [3.98125, 8, -2],
-							"size": [4, 12, 4],
-							"uv": {
-								"north": {"uv": [0, 0], "uv_size": [4, 12]},
-								"east": {"uv": [4, 0], "uv_size": [4, 12]},
-								"south": {"uv": [8, 0], "uv_size": [4, 12]},
-								"west": {"uv": [0, 12], "uv_size": [4, 12]},
-								"up": {"uv": [16, 0], "uv_size": [4, 4]},
-								"down": {"uv": [16, 8], "uv_size": [4, -4]}
-							}
-						}
-					]
 				},
 				{
 					"name": "camera",
@@ -3711,11 +3721,12 @@
 				},
 				{
 					"name": "iron_view",
-					"pivot": [0, 6, 14.75]
+					"pivot": [0, 6, 15.5]
 				},
 				{
 					"name": "idle_view",
-					"pivot": [0.85, 9, 14]
+					"pivot": [0.875, 8.5, 15],
+					"rotation": [0, 0, -5]
 				},
 				{
 					"name": "positioning",
@@ -3734,7 +3745,7 @@
 				{
 					"name": "fixed",
 					"parent": "positioning",
-					"pivot": [0.7, 3.6, -0.175],
+					"pivot": [0.7, 4.02187, -0.6125],
 					"rotation": [0, 90, 0]
 				},
 				{
@@ -3744,31 +3755,31 @@
 				{
 					"name": "refit_view",
 					"parent": "refit",
-					"pivot": [13, 5, 0],
-					"rotation": [0, 90, 0]
+					"pivot": [16, 3, 0],
+					"rotation": [0, 89.9, 0]
 				},
 				{
 					"name": "refit_extended_mag_view",
 					"parent": "refit",
-					"pivot": [7, 1, 0],
+					"pivot": [16, 1, -3],
 					"rotation": [0, 112.5, 0]
 				},
 				{
 					"name": "refit_scope_view",
 					"parent": "refit",
-					"pivot": [5, 7, 6],
+					"pivot": [12, 7, 8],
 					"rotation": [0, 47.5, 0]
 				},
 				{
 					"name": "refit_muzzle_view",
 					"parent": "refit",
-					"pivot": [7, 5.35, -12],
+					"pivot": [16, 5.35, -18],
 					"rotation": [0, 120, 0]
 				},
 				{
 					"name": "refit_laser_view",
 					"parent": "refit",
-					"pivot": [8, 3.375, -10],
+					"pivot": [12, 3.375, -10],
 					"rotation": [0, 120, 0]
 				}
 			]

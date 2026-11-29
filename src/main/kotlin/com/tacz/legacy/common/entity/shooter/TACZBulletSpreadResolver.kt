@@ -6,7 +6,7 @@ import com.tacz.legacy.common.resource.GunCombatData
 import com.tacz.legacy.common.resource.TACZGunPropertyResolver
 import org.luaj.vm2.LuaTable
 import org.luaj.vm2.LuaValue
-import org.luaj.vm2.lib.jse.CoerceJavaToLua
+import com.tacz.legacy.common.resource.LuaSafeCoerce
 
 internal object TACZBulletSpreadResolver {
     // 散布量化日志开关（-Dtacz.spreadDebug=true），object 加载时读一次缓存（Qoder 审查建议）
@@ -58,7 +58,7 @@ internal object TACZBulletSpreadResolver {
         // 脚本出错时返回 false，由调用方回退到默认散布
         return GunScriptHooks.run(gunData, "calcSpread", { false }) {
             val luaValue = function.call(
-                CoerceJavaToLua.coerce(api),
+                LuaSafeCoerce.coerce(api),
                 LuaValue.valueOf(bulletIndex),
                 LuaValue.valueOf(inaccuracy.toDouble()),
             )

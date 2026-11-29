@@ -20,7 +20,7 @@
 
 ## 下载与安装
 
-最新构建：**[Release v0.1.3](https://github.com/zsjs110110-cpu/TACZ-Legacy-Next/releases/tag/v0.1.3)**（52.8 MB，52,846,315 字节，从 Release 附件下载）
+最新构建：**[GitHub Release v0.1.4](https://github.com/zsjs110110-cpu/TACZ-Legacy-Next/releases/tag/v0.1.4)**（68,468,190 字节） · [CurseForge](https://www.curseforge.com/minecraft/mc-mods/tacz-legacy-next/files/all) · [0.1.4 完整更新说明](docs/CHANGELOG-0.1.4.md)
 
 SHA256 `7A0A68E4AFA4E9DF6688630739C43311D9E0B56DC9ECD4B90D76A79D072DF530`
 
@@ -30,7 +30,7 @@ SHA256 `7A0A68E4AFA4E9DF6688630739C43311D9E0B56DC9ECD4B90D76A79D072DF530`
 
 1. 装 Forge **14.23.5.2859**（Minecraft 1.12.2）
 2. `mods/` 里放三样：
-   - `TACZ-Legacy-0.1.3.jar`
+   - `TACZ-Legacy-Next-0.1.4.jar`
    - [MixinBooter](https://www.curseforge.com/minecraft/mc-mods/mixinbooter) 11.x
    - Forgelin-Continuous（1.12.2 的 Kotlin 运行时）
 3. 启动游戏。枪包放到 `.minecraft/tacz/<包名>/`，**目录或 zip 都可以**，
@@ -260,7 +260,7 @@ TACZ                        1.20.1 · com.tacz.guns      ← 枪包格式的定�
 - [MixinBooter](https://www.curseforge.com/minecraft/mc-mods/mixinbooter) 11.x
 - Forgelin-Continuous（1.12.2 的 Kotlin 运行时）
 
-> `build/` 与 `release/` 都不入库；构建产物只发在 GitHub Release（见上方「下载与安装」）。
+> `build/` 与 `release/` 都不入库；构建产物发布于 GitHub Release 和 CurseForge（见上方「下载与安装」）。
 
 ---
 

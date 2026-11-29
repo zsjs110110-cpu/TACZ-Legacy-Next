@@ -1,0 +1,12 @@
+{
+  "variants": {
+    "facing=north,locked=true": { "model": "tacz:gun_display_case" },
+    "facing=north,locked=false": { "model": "tacz:gun_display_case" },
+    "facing=east,locked=true": { "model": "tacz:gun_display_case" },
+    "facing=east,locked=false": { "model": "tacz:gun_display_case" },
+    "facing=south,locked=true": { "model": "tacz:gun_display_case" },
+    "facing=south,locked=false": { "model": "tacz:gun_display_case" },
+    "facing=west,locked=true": { "model": "tacz:gun_display_case" },
+    "facing=west,locked=false": { "model": "tacz:gun_display_case" }
+  }
+}

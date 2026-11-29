@@ -34,17 +34,17 @@ public class LivingEntityDrawGun(
         data.initialData()
 
         if (data.drawTimestamp == -1L) {
-            data.drawTimestamp = System.currentTimeMillis()
+            data.drawTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world)
         }
 
-        data.heatTimestamp = System.currentTimeMillis()
+        data.heatTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world)
 
-        val drawTime = System.currentTimeMillis() - data.drawTimestamp
+        val drawTime = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) - data.drawTimestamp
         if (drawTime >= 0) {
             if (drawTime < data.currentPutAwayTimeS * 1000) {
-                data.drawTimestamp = System.currentTimeMillis() + drawTime
+                data.drawTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) + drawTime
             } else {
-                data.drawTimestamp = System.currentTimeMillis() + (data.currentPutAwayTimeS * 1000).toLong()
+                data.drawTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) + (data.currentPutAwayTimeS * 1000).toLong()
             }
         }
 
@@ -59,7 +59,7 @@ public class LivingEntityDrawGun(
         val iGun = currentGunItem.item as? IGun ?: return 0L
         val gunId = iGun.getGunId(currentGunItem)
         val gunData = GunDataAccessor.getGunData(gunId) ?: return -1L
-        var coolDown = (gunData.drawTimeS * 1000).toLong() - (System.currentTimeMillis() - data.drawTimestamp)
+        var coolDown = (gunData.drawTimeS * 1000).toLong() - (com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) - data.drawTimestamp)
         coolDown -= 5 // 5ms window for latency
         return if (coolDown < 0) 0L else coolDown
     }

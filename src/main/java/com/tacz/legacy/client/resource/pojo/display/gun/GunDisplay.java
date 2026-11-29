@@ -5,6 +5,7 @@ import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 import com.tacz.legacy.api.item.gun.FireMode;
 import com.tacz.legacy.client.resource.pojo.display.LaserConfig;
+import com.tacz.legacy.client.resource.pojo.display.SoundData;
 import net.minecraft.util.ResourceLocation;
 
 import javax.annotation.Nullable;
@@ -70,7 +71,9 @@ public class GunDisplay {
     private boolean playerAnimator3rdFixedHand = false;
     @Nullable
     @SerializedName("sounds")
-    private Map<String, ResourceLocation> sounds;
+    // S3.4（对齐上游 1.2.0）：音效支持对象形式（volume/pitch/随机范围），
+    // 兼容旧字符串形式（SoundData.Deserializer 处理）。
+    private Map<String, SoundData> sounds;
     @Nullable
     @SerializedName("transform")
     private GunTransform transform;
@@ -130,6 +133,59 @@ public class GunDisplay {
      */
     @SerializedName("enable_transparency")
     private boolean enableTransparency = false;
+    /**
+     * 常驻（腰射）状态的第一人称枪模型 FOV（CL02；上游 model_fov）。
+     */
+    @SerializedName("model_fov")
+    private float modelFov = 70f;
+    /**
+     * 开镜定位分轴曲线（CL02；上游 ads_path）。可空——无配置时保留线性插值。
+     */
+    @Nullable
+    @SerializedName("ads_path")
+    private AdsPath adsPath;
+    /**
+     * 世界/模型 FOV 的开镜过渡曲线（CL02；上游 ads_fov）。可空——回退线性。
+     */
+    @Nullable
+    @SerializedName("ads_fov")
+    private AdsFov adsFov;
+    /**
+     * ADS 曲线预设引用（CL02；上游 ads_preset）——指向包内 ads_presets/{name}.json。
+     * preset 提供 ads_path/ads_fov 的共享配置，与本对象内联配置合并（内联优先）。
+     */
+    @Nullable
+    @SerializedName("ads_preset")
+    private ResourceLocation adsPreset;
+
+    public float getModelFov() {
+        return modelFov;
+    }
+
+    @Nullable
+    public AdsPath getAdsPath() {
+        return adsPath;
+    }
+
+    @Nullable
+    public AdsFov getAdsFov() {
+        return adsFov;
+    }
+
+    @Nullable
+    public ResourceLocation getAdsPreset() {
+        return adsPreset;
+    }
+
+    /** CL02：预设解析结果回填（资源加载层合并 preset 后写入；内联配置优先）。 */
+    public void applyPreset(AdsPath presetPath, AdsFov presetFov) {
+        if (this.adsPath == null && presetPath != null && presetPath.isValid()) {
+            this.adsPath = presetPath;
+        }
+        if (this.adsFov == null && presetFov != null) {
+            this.adsFov = presetFov;
+        }
+    }
 
     public String getModelType() {
         return modelType;
@@ -203,7 +259,7 @@ public class GunDisplay {
     }
 
     @Nullable
-    public Map<String, ResourceLocation> getSounds() {
+    public Map<String, SoundData> getSounds() {
         return sounds;
     }
 
@@ -311,6 +367,12 @@ public class GunDisplay {
         }
         if (muzzleFlash != null && muzzleFlash.texture != null) {
             muzzleFlash.texture = expandTexturePath(muzzleFlash.texture);
+        }
+        // CL11：枪级抛壳贴图与其它 display 贴图同样需要展开，否则加载计划会去找
+        // assets/<ns>/shell/xxx（缺 textures/ 前缀与 .png），纹理永远登记不上，
+        // getGunShellRenderAsset 只能回退弹药级壳。
+        if (shellEjection != null && shellEjection.getModelTexture() != null) {
+            shellEjection.setModelTexture(expandTexturePath(shellEjection.getModelTexture()));
         }
     }
 

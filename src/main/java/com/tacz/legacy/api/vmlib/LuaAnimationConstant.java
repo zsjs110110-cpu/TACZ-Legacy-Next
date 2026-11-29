@@ -4,11 +4,11 @@ import com.google.common.collect.Maps;
 import com.tacz.legacy.api.client.animation.ObjectAnimation;
 import com.tacz.legacy.api.client.animation.statemachine.AnimationConstant;
 import org.luaj.vm2.LuaValue;
-import org.luaj.vm2.lib.jse.CoerceJavaToLua;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Map;
+import com.tacz.legacy.common.resource.LuaSafeCoerce;
 
 public class LuaAnimationConstant implements LuaLibrary {
     private final Map<String, Object> constantMap = Maps.newHashMap();
@@ -35,7 +35,7 @@ public class LuaAnimationConstant implements LuaLibrary {
     @Override
     public void install(LuaValue chunk) {
         for (Map.Entry<String, Object> entry : constantMap.entrySet()) {
-            chunk.set(entry.getKey(), CoerceJavaToLua.coerce(entry.getValue()));
+            chunk.set(entry.getKey(), LuaSafeCoerce.coerce(entry.getValue()));
         }
     }
 }

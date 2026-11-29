@@ -169,4 +169,34 @@ class BaseTimestampSyncProtocolTest {
         assertTrue("After handshake, alpha should be within window",
             alpha >= -300 && alpha <= 600)
     }
+
+    /**
+     * 审计 §16（§15.4 根因回归）：reload 让客户端 tick 时钟停走、服务端继续走 → 漂移触发握手。
+     * 握手只重置 base 而不平移 shootTimestamp 时，新相对时间从 0 起算，
+     * 冷却 = 射速间隔 + 旧 shootTimestamp（实测锁死约 3 分钟）。
+     * rebaseTimestamp 必须保持"距上一发的真实间隔"不变。
+     */
+    @Test
+    fun `handshake rebase must not lock shoot cooldown`() {
+        val holder = ShooterDataHolder()
+        holder.baseTimestamp = 100_000L
+        // 上一发发生在绝对时刻 175_200（相对 75_200），射速间隔 200ms（aa12 SEMI）
+        holder.shootTimestamp = 75_200L
+        // §60：rebase 用显式计数判断是否有上一发，不能再依赖 timestamp 的值。
+        holder.timedShotCount = 1
+        val shootIntervalMs = 200L
+
+        // 客户端重建阻塞 6 秒后漂移触发握手：base 重定到当前服务端时刻
+        val serverNowAtHandshake = 181_700L
+        holder.rebaseTimestamp(serverNowAtHandshake)
+
+        // 握手后 650ms 再射：真实距上一发 = 182_350 - 175_200 = 7_150ms ≫ 200ms，冷却必须为 0
+        val relNow = (serverNowAtHandshake + 650L) - holder.baseTimestamp
+        val coolDown = shootIntervalMs - (relNow - holder.shootTimestamp) - 5L
+        assertTrue("握手后冷却不得锁死（旧缺陷会算出 ~75 秒）", coolDown <= 0L)
+
+        // 反证：不做平移的旧行为必然锁死
+        val staleCoolDown = shootIntervalMs - (relNow - 75_200L) - 5L
+        assertTrue("旧行为应锁死（证明本回归有效）", staleCoolDown > 60_000L)
+    }
 }

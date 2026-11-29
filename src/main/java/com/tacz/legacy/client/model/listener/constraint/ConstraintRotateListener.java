@@ -16,17 +16,20 @@ public class ConstraintRotateListener implements AnimationListener {
         if (values.length == 4) {
             values = MathUtil.toEulerAngles(values);
         }
+        // 先取绝对值（对齐上游 1.2.0 / Blockbench 5 约束语义）：
+        // 约束值只关心偏离量的大小，负角度与正角度等价；
+        // 原实现用 toDegreePositive（归一化到 [0,360)），-0.5rad 会被算成 331° 而非 28.65°。
+        float x = (float) Math.abs(Math.toDegrees(values[0]));
+        float y = (float) Math.abs(Math.toDegrees(values[1]));
+        float z = (float) Math.abs(Math.toDegrees(values[2]));
         if (blend) {
             constraint.rotationConstraint.set(
-                    (float) Math.max(constraint.rotationConstraint.x(), MathUtil.toDegreePositive(values[0])),
-                    (float) Math.max(constraint.rotationConstraint.y(), MathUtil.toDegreePositive(values[1])),
-                    (float) Math.max(constraint.rotationConstraint.z(), MathUtil.toDegreePositive(values[2]))
+                    Math.max(constraint.rotationConstraint.x(), x),
+                    Math.max(constraint.rotationConstraint.y(), y),
+                    Math.max(constraint.rotationConstraint.z(), z)
             );
         } else {
-            constraint.rotationConstraint.set(
-                    (float) MathUtil.toDegreePositive(values[0]),
-                    (float) MathUtil.toDegreePositive(values[1]),
-                    (float) MathUtil.toDegreePositive(values[2]));
+            constraint.rotationConstraint.set(x, y, z);
         }
     }
 

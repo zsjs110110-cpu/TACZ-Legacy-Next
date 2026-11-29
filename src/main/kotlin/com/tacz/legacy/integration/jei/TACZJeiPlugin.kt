@@ -1,14 +1,21 @@
 package com.tacz.legacy.integration.jei
 
 import com.tacz.legacy.api.gunsmith.GunSmithRecipes
-import com.tacz.legacy.common.item.LegacyBlockItem
+import com.tacz.legacy.api.DefaultAssets
 import com.tacz.legacy.common.item.LegacyItems
+import com.tacz.legacy.client.resource.TACZClientAssetManager
+import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
+import com.tacz.legacy.integration.jei.query.*
+import mezz.jei.api.IJeiRuntime
 import mezz.jei.api.IModPlugin
+import mezz.jei.api.recipe.IRecipeWrapper
+import net.minecraft.util.ResourceLocation
 import mezz.jei.api.IModRegistry
 import mezz.jei.api.ISubtypeRegistry
 import mezz.jei.api.recipe.IRecipeCategoryRegistration
 import mezz.jei.api.JEIPlugin
 import net.minecraft.item.ItemStack
+import net.minecraft.nbt.NBTTagCompound
 
 /**
  * JEI / HEI 兼容。
@@ -32,12 +39,7 @@ public class TACZJeiPlugin : IModPlugin {
         subtypeRegistry.registerSubtypeInterpreter(LegacyItems.AMMO_BOX) { stack ->
             ammoBoxSubtype(stack)
         }
-        listOf(
-            LegacyItems.GUN_SMITH_TABLE,
-            LegacyItems.WORKBENCH_A,
-            LegacyItems.WORKBENCH_B,
-            LegacyItems.WORKBENCH_C,
-        ).forEach { item: LegacyBlockItem ->
+        GunSmithJeiWorkbenches.shellItems.forEach { item ->
             subtypeRegistry.registerSubtypeInterpreter(item) { stack -> item.getBlockId(stack).toString() }
         }
     }
@@ -51,36 +53,114 @@ public class TACZJeiPlugin : IModPlugin {
         }
     }
 
-    private var gunSmithCategory: GunSmithTableCategory? = null
-
-    override fun registerCategories(categoryRegistration: IRecipeCategoryRegistration) {
-        val category = GunSmithTableCategory(categoryRegistration.jeiHelpers.guiHelper)
-        gunSmithCategory = category
-        categoryRegistration.addRecipeCategories(category)
+    private data class Workbench(val blockId: ResourceLocation, val catalysts: List<ItemStack>) {
+        val uid = if (blockId == DefaultAssets.DEFAULT_BLOCK_ID) GunSmithTableCategory.UID
+            else "tacz.workbench.$blockId"
     }
 
-    /**
-     * 注册制作台配方与催化剂方块。
-     *
-     * 时机是安全的：枪包快照在 `preInit` 就建好了（`TACZLegacy` → `DefaultGunPackExporter`），
-     * 而 JEI/HEI 的插件注册跑在 `FMLLoadCompleteEvent`，晚于它。
-     *
-     * 但**活重载不在这里刷新**：`IJeiHelpers` 不暴露配方注册表，HEI 的 `IRecipeRegistry` 需要
-     * `@Inject` 才拿得到。所以 `/tacz reload` 改完配方后按 F3+T 重跑一次注册（与 lang 那条
-     * 已知限制同一个操作）。
-     */
-    override fun register(registry: IModRegistry) {
-        if (gunSmithCategory == null) {
-            return
+    private var benches = emptyList<Workbench>()
+    private data class RecipeKey(val uid: String, val content: List<Any?>)
+
+    private var installed: Set<RecipeKey> = emptySet()
+    private val knownWrappers = HashMap<RecipeKey, IRecipeWrapper>()
+
+    override fun registerCategories(categoryRegistration: IRecipeCategoryRegistration) {
+        val guiHelper = categoryRegistration.jeiHelpers.guiHelper
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        benches = GunSmithJeiWorkbenches.catalystsByBlockId(snapshot).map { (id, stacks) -> Workbench(id, stacks) }
+        for (bench in benches) {
+            categoryRegistration.addRecipeCategories(
+                GunSmithTableCategory(guiHelper, bench.uid) { bench.catalysts.first().displayName },
+            )
         }
-        registry.addRecipes(GunSmithRecipes.all().map { GunSmithRecipeWrapper(it) }, GunSmithTableCategory.UID)
-        listOf(
-            LegacyItems.GUN_SMITH_TABLE,
-            LegacyItems.WORKBENCH_A,
-            LegacyItems.WORKBENCH_B,
-            LegacyItems.WORKBENCH_C,
-        ).forEach { item ->
-            registry.addRecipeCatalyst(ItemStack(item), GunSmithTableCategory.UID)
+        categoryRegistration.addRecipeCategories(
+            com.tacz.legacy.integration.jei.query.LegacyAttachmentQueryCategory(guiHelper),
+            com.tacz.legacy.integration.jei.query.LegacyGunAttachmentQueryCategory(guiHelper),
+            com.tacz.legacy.integration.jei.query.LegacyGunAmmoQueryCategory(guiHelper),
+            com.tacz.legacy.integration.jei.query.LegacyAmmoQueryCategory(guiHelper),
+        )
+    }
+
+    override fun register(registry: IModRegistry) {
+        val recipes = collectRecipes()
+        knownWrappers.clear()
+        knownWrappers.putAll(recipes)
+        installed = recipes.keys
+        for ((uid, entries) in recipes.entries.groupBy { it.key.uid }) {
+            registry.addRecipes(entries.map { it.value }, uid)
+        }
+        val transfer = GunSmithTableTransferHandler(registry.jeiHelpers.recipeTransferHandlerHelper())
+        for (bench in benches) {
+            for (stack in bench.catalysts) registry.addRecipeCatalyst(stack.copy(), bench.uid)
+            registry.recipeTransferRegistry.addRecipeTransferHandler(transfer, bench.uid)
+        }
+    }
+
+    override fun onRuntimeAvailable(runtime: IJeiRuntime) {
+        TACZClientAssetManager.recipeViewerRefresh = {
+            val next = collectRecipes()
+            val registry = runtime.recipeRegistry
+            for (key in installed - next.keys) {
+                registry.hideRecipe(knownWrappers.getValue(key), key.uid)
+            }
+            for (key in next.keys - installed) {
+                val old = knownWrappers[key]
+                if (old == null) {
+                    val wrapper = next.getValue(key)
+                    registry.addRecipe(wrapper, key.uid)
+                    knownWrappers[key] = wrapper
+                } else {
+                    registry.unhideRecipe(old, key.uid)
+                }
+            }
+            // JEI 4 retains hidden entries. Reuse them when switching back to a previously seen recipe.
+            installed = next.keys
+        }
+    }
+
+    private fun ItemStack.content(): NBTTagCompound = writeToNBT(NBTTagCompound())
+
+    private fun contents(wrapper: IRecipeWrapper): List<Any?> = when (wrapper) {
+        is GunSmithRecipeWrapper -> wrapper.view.let { view ->
+            listOf(view.id, view.group, view.result.content(), view.materials.map {
+                listOf(it.count, it.missingTag, it.options.map { stack -> stack.content() })
+            })
+        }
+        is LegacyAttachmentQueryWrapper -> wrapper.entry.let {
+            listOf(it.attachmentStack.content(), it.allowGunStacks.map { stack -> stack.content() },
+                it.extraAllowGunStacks.map { stack -> stack.content() })
+        }
+        is LegacyGunAttachmentQueryWrapper -> wrapper.entry.let {
+            listOf(it.gunStack.content(), it.attachmentType, it.totalAttachmentCount, it.pageNumber, it.pageCount,
+                it.attachmentStacks.map { stack -> stack.content() })
+        }
+        is LegacyGunAmmoQueryWrapper -> listOf(wrapper.entry.gunStack.content(), wrapper.entry.ammoStack.content())
+        is LegacyAmmoQueryWrapper -> wrapper.entry.let {
+            listOf(it.ammoStack.content(), it.totalGunCount, it.pageNumber, it.pageCount,
+                it.gunStacks.map { stack -> stack.content() })
+        }
+        else -> error("Unknown TaCZ JEI recipe wrapper")
+    }
+
+    private fun collectRecipes(): Map<RecipeKey, IRecipeWrapper> {
+        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
+        val views = GunSmithRecipes.all().associateBy { ResourceLocation(it.id) }
+        val availableBenches = GunSmithJeiWorkbenches.catalystsByBlockId(snapshot)
+        val result = linkedMapOf<String, List<IRecipeWrapper>>()
+        for (bench in benches) {
+            if (bench.blockId !in availableBenches) continue
+            result[bench.uid] = GunSmithJeiWorkbenches.visibleRecipeIds(bench.blockId, snapshot)
+                .mapNotNull { id -> views[id]?.let(::GunSmithRecipeWrapper) }
+        }
+        val data = LegacyJeiQuerySnapshotAdapter.buildAll(snapshot)
+        result[LegacyAttachmentQueryCategory.UID] = data.attachmentQueries.map(::LegacyAttachmentQueryWrapper)
+        result[LegacyGunAttachmentQueryCategory.UID] = data.gunAttachmentQueries.map(::LegacyGunAttachmentQueryWrapper)
+        result[LegacyGunAmmoQueryCategory.UID] = data.gunAmmoQueries.map(::LegacyGunAmmoQueryWrapper)
+        result[LegacyAmmoQueryCategory.UID] = data.ammoQueries.map(::LegacyAmmoQueryWrapper)
+        return buildMap {
+            for ((uid, wrappers) in result) {
+                for (wrapper in wrappers) put(RecipeKey(uid, contents(wrapper)), wrapper)
+            }
         }
     }
 }

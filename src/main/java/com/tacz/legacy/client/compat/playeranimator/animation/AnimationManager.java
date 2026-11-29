@@ -56,8 +56,9 @@ public class AnimationManager {
     }
 
     public static void playLowerAnimation(AbstractClientPlayer player, GunDisplayInstance display, float limbSwingAmount) {
-        // 如果玩家趴下，不播放下半身动画
+        // 如果玩家趴下，停止下半身动画（COMP-01：上游用 8 tick 过渡 stop LOWER，而不是直接 return 留着旧下肢 clip）
         if (isPlayerLie(player)) {
+            stopAnimation(player, PlayerAnimatorCompat.LOWER_ANIMATION, 8);
             return;
         }
         // 如果玩家骑乘
@@ -164,13 +165,13 @@ public class AnimationManager {
                     Object extraDataName = animationPlayer.getData().extraData.get("name");
                     if (extraDataName instanceof String && !animationName.equals(extraDataName)) {
                         AbstractFadeModifier fadeModifier = AbstractFadeModifier.standardFadeIn(8, Ease.INOUTSINE);
-                        modifierLayer.replaceAnimationWithFade(fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
+                        replaceWithBoundedFade(modifierLayer, fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
                     }
                     return;
                 }
             }
             AbstractFadeModifier fadeModifier = AbstractFadeModifier.standardFadeIn(8, Ease.INOUTSINE);
-            modifierLayer.replaceAnimationWithFade(fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
+            replaceWithBoundedFade(modifierLayer, fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
         });
     }
 
@@ -192,7 +193,7 @@ public class AnimationManager {
             IAnimation animation = modifierLayer.getAnimation();
             if (animation == null || !animation.isActive()) {
                 AbstractFadeModifier fadeModifier = AbstractFadeModifier.standardFadeIn(8, Ease.INOUTSINE);
-                modifierLayer.replaceAnimationWithFade(fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
+                replaceWithBoundedFade(modifierLayer, fadeModifier, new KeyframeAnimationPlayer(keyframeAnimation));
             }
         });
     }
@@ -212,10 +213,28 @@ public class AnimationManager {
     private static void stopAnimation(AbstractClientPlayer player, ResourceLocation dataId, int fadeTime) {
         PlayerAnimationAccess.PlayerAssociatedAnimationData associatedData = PlayerAnimationAccess.getPlayerAssociatedData(player);
         ModifierLayer<IAnimation> modifierLayer = (ModifierLayer<IAnimation>) associatedData.get(dataId);
-        if (modifierLayer != null && modifierLayer.isActive()) {
-            AbstractFadeModifier fadeModifier = AbstractFadeModifier.standardFadeIn(fadeTime, Ease.INOUTSINE);
-            modifierLayer.replaceAnimationWithFade(fadeModifier, null);
+        if (modifierLayer == null) {
+            return;
         }
+        // COMP-02：已无动画时不要重复 fade 到 null（本地库的 isActive 会把进行中的 fade 也算活跃，
+        // 每 render 调用会不断追加 modifier）；同时按上游 PlayerAnimationLayer 语义限制 fade 链长度。
+        if (modifierLayer.getAnimation() == null) {
+            return;
+        }
+        AbstractFadeModifier fadeModifier = AbstractFadeModifier.standardFadeIn(fadeTime, Ease.INOUTSINE);
+        replaceWithBoundedFade(modifierLayer, fadeModifier, null);
+    }
+
+    /** COMP-02：与上游 PlayerAnimationLayer 同构——同目标去重 + fade modifier 上限 8。 */
+    @SuppressWarnings("unchecked")
+    private static void replaceWithBoundedFade(ModifierLayer<IAnimation> modifierLayer, AbstractFadeModifier fadeModifier, IAnimation animation) {
+        if (modifierLayer.getAnimation() == animation) {
+            return;
+        }
+        while (modifierLayer.size() >= 8) {
+            modifierLayer.removeModifier(0);
+        }
+        modifierLayer.replaceAnimationWithFade(fadeModifier, animation);
     }
 
     /**

@@ -42,7 +42,7 @@ internal object TACZCameraRecoilHandler {
         ) ?: return
         pitchSplineFunction = recoil.pitch
         yawSplineFunction = recoil.yaw
-        shootTimestamp = System.currentTimeMillis()
+        shootTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         previousPitchOffset = 0.0
         previousYawOffset = 0.0
     }
@@ -55,7 +55,7 @@ internal object TACZCameraRecoilHandler {
         if (event.entity != player) {
             return
         }
-        val elapsed = System.currentTimeMillis() - shootTimestamp
+        val elapsed = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - shootTimestamp
         val elapsedMs = elapsed.toDouble()
 
         var pitch = event.pitch
@@ -96,11 +96,11 @@ internal object TACZCameraRecoilHandler {
         event.yaw = yaw
 
         // 被枪械击中时的视角晃动（L1/D-01）：原版 hurtCameraEffect 已在 EntityRendererMixin
-        // 里整体 cancel，这里按枪包 hurt_bob_tweak_multiplier 叠加缩放后的倾斜。
-        // 只有 roll 一个分量：上游的 yaw 分量取自"受击方向"，1.12.2 没有对应的同步包
-        // （客户端 attackedAtYaw 恒为 0），y=0 时共轭退化成正绕视线轴的倾斜。
-        GunHurtBobTweak.computeRollDegrees(player, mc.renderPartialTicks)?.let { roll ->
-            event.roll += roll
+        // 里整体 cancel，这里按枪包 hurt_bob_tweak_multiplier 叠加缩放后的点头。
+        // CL19：按上游 X 轴（pitch）实现；旧版 Z 轴侧倾已废弃。受击方向 y 在 1.12 无同步包，
+        // 恒为 0 时上游共轭式退化为单轴旋转。
+        GunHurtBobTweak.computePitchDegrees(player, mc.renderPartialTicks)?.let { pitchOffset ->
+            event.pitch += pitchOffset
         }
     }
 }

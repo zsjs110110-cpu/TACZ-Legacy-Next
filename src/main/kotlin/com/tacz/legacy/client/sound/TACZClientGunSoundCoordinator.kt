@@ -1,13 +1,18 @@
 package com.tacz.legacy.client.sound
 
 import com.tacz.legacy.client.resource.GunDisplayInstance
+import com.tacz.legacy.client.resource.TACZClientAssetManager
+import com.tacz.legacy.client.resource.pojo.display.SoundData
+import com.tacz.legacy.api.DefaultAssets
 import com.tacz.legacy.common.config.LegacyConfigManager
 import com.tacz.legacy.common.resource.GunCombatData
 import com.tacz.legacy.sound.SoundManager
 import net.minecraft.entity.Entity
+import net.minecraft.util.ResourceLocation
 import kotlin.math.roundToInt
 
 internal object TACZClientGunSoundCoordinator {
+    private val defaultUnloadSound: SoundData = SoundData.of(ResourceLocation("tacz", "attachments/attachment_general_uninstall"))
     private var drySoundTrack: Boolean = true
     private var tmpSoundInstance: TACZClientSoundHandle? = null
 
@@ -19,7 +24,7 @@ internal object TACZClientGunSoundCoordinator {
     internal fun stopPlayGunSound(display: GunDisplayInstance?, soundName: String) {
         val currentInstance = tmpSoundInstance ?: return
         val targetSound = display?.getSound(soundName) ?: return
-        if (currentInstance.soundId == targetSound) {
+        if (currentInstance.soundId == targetSound.sound) {
             currentInstance.stop()
             tmpSoundInstance = null
         }
@@ -32,7 +37,7 @@ internal object TACZClientGunSoundCoordinator {
     internal fun playShootSound(entity: Entity, display: GunDisplayInstance?, gunData: GunCombatData) {
         playFireSound(
             entity = entity,
-            soundId = display?.getSound(SoundManager.SHOOT_SOUND),
+            sound = display?.getSound(SoundManager.SHOOT_SOUND),
             volume = 0.8f,
             pitch = randomizedPitch(entity),
             distance = (LegacyConfigManager.common.defaultGunFireSoundDistance * gunData.fireSoundMultiplier)
@@ -44,7 +49,7 @@ internal object TACZClientGunSoundCoordinator {
     internal fun playSilenceSound(entity: Entity, display: GunDisplayInstance?, gunData: GunCombatData) {
         playFireSound(
             entity = entity,
-            soundId = display?.getSound(SoundManager.SILENCE_SOUND),
+            sound = display?.getSound(SoundManager.SILENCE_SOUND),
             volume = 0.6f,
             pitch = randomizedPitch(entity),
             distance = (LegacyConfigManager.common.defaultGunSilenceSoundDistance * gunData.silenceSoundMultiplier)
@@ -91,6 +96,20 @@ internal object TACZClientGunSoundCoordinator {
         tmpSoundInstance = GunSoundPlayManager.playClientSound(
             entity,
             display?.getSound(SoundManager.BOLT_SOUND),
+            1.0f,
+            1.0f,
+            LegacyConfigManager.common.defaultGunOtherSoundDistance,
+        )
+    }
+
+    /** 主动卸弹成功音效（对齐上游 SoundPlayManager.playUnloadSound，缺省回退拆件音）。 */
+    internal fun playUnloadSound(entity: Entity, gunId: ResourceLocation, gunDisplayId: ResourceLocation) {
+        val display = TACZClientAssetManager.getGunDisplayInstance(gunDisplayId)
+            ?: TACZClientAssetManager.getGunDisplayInstance(DefaultAssets.DEFAULT_GUN_DISPLAY_ID)
+        val soundId = display?.getSound(SoundManager.UNLOAD_SOUND) ?: defaultUnloadSound
+        GunSoundPlayManager.playClientSound(
+            entity,
+            soundId,
             1.0f,
             1.0f,
             LegacyConfigManager.common.defaultGunOtherSoundDistance,
@@ -157,8 +176,13 @@ internal object TACZClientGunSoundCoordinator {
         )
     }
 
-    private fun playFireSound(entity: Entity, soundId: net.minecraft.util.ResourceLocation?, volume: Float, pitch: Float, distance: Int) {
-        GunSoundPlayManager.playClientSound(entity, soundId, volume, pitch, distance)
+    /**
+     * S3.4（对齐上游 SoundPlayManager.play*Sound 系列）：音效条目与 fallback 一并交给
+     * GunSoundPlayManager 的 SoundData 重载——display 配置了 volume/pitch/随机范围则覆盖，
+     * 未配置沿用调用侧 fallback（与上游 fallback 表一致：开火 0.8 / 消音 0.6 / 其余 1.0）。
+     */
+    private fun playFireSound(entity: Entity, sound: SoundData?, volume: Float, pitch: Float, distance: Int) {
+        GunSoundPlayManager.playClientSound(entity, sound, volume, pitch, distance)
     }
 
     private fun randomizedPitch(entity: Entity): Float = 0.9f + entity.world.rand.nextFloat() * 0.125f

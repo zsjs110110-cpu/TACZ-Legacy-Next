@@ -46,7 +46,12 @@ internal class BulletHoleParticleFactory : IParticleFactory {
         val state = Block.getStateById(parameters[0])
         val face = EnumFacing.byIndex(parameters[1])
         val blockPos = BlockPos(parameters[2], parameters[3], parameters[4])
-        return BulletHoleParticle(worldIn, xCoordIn, yCoordIn, zCoordIn, face, blockPos, state)
+        // CL14：第 6 个参数是 tracer 颜色（0xRRGGBB），缺省白色（上游 Particle 默认 rCol/gCol/bCol=1）。
+        val packedColor = parameters.getOrNull(5) ?: 0xFFFFFF
+        val red = ((packedColor shr 16) and 0xFF) / 255.0f
+        val green = ((packedColor shr 8) and 0xFF) / 255.0f
+        val blue = (packedColor and 0xFF) / 255.0f
+        return BulletHoleParticle(worldIn, xCoordIn, yCoordIn, zCoordIn, face, blockPos, state, red, green, blue)
     }
 }
 
@@ -63,9 +68,15 @@ internal class BulletHoleParticle(
     private val face: EnumFacing,
     private val blockPos: BlockPos,
     private val blockState: IBlockState,
+    red: Float,
+    green: Float,
+    blue: Float,
 ) : Particle(worldIn, xCoordIn, yCoordIn, zCoordIn) {
-    private val uo: Float
-    private val vo: Float
+    private val uo: Int
+    private val vo: Int
+    private val baseRed: Float = red
+    private val baseGreen: Float = green
+    private val baseBlue: Float = blue
 
     init {
         canCollide = false
@@ -73,16 +84,19 @@ internal class BulletHoleParticle(
         motionY = 0.0
         motionZ = 0.0
         particleGravity = 0.0f
-        particleMaxAge = LegacyConfigManager.client.bulletHoleParticleLife.coerceAtLeast(1)
+        // CL14：寿命 = config + random(config/2)（上游 getLifetimeFromConfig）；config<=1 时直接用。
+        val configLife = LegacyConfigManager.client.bulletHoleParticleLife.coerceAtLeast(1)
+        particleMaxAge = if (configLife > 1) configLife + rand.nextInt(configLife / 2) else configLife
         particleAlpha = 0.9f
         particleScale = 0.05f
-        particleRed = 0.1f
-        particleGreen = 0.1f
-        particleBlue = 0.1f
+        particleRed = red
+        particleGreen = green
+        particleBlue = blue
         val sprite: TextureAtlasSprite = Minecraft.getMinecraft().blockRendererDispatcher.blockModelShapes.getTexture(blockState)
         setParticleTexture(sprite)
-        uo = rand.nextFloat() * 3.0f
-        vo = rand.nextFloat() * 3.0f
+        // CL14：16×16 网格随机取一格（上游 uOffset/vOffset = random.nextInt(16) + density 1/16）。
+        uo = rand.nextInt(16)
+        vo = rand.nextInt(16)
     }
 
     override fun getFXLayer(): Int = 1
@@ -114,15 +128,15 @@ internal class BulletHoleParticle(
         rotationXZ: Float,
     ) {
         val sprite = particleTexture ?: return
-        // 取方块材质中 4x4 像素的一小块
-        val minU = sprite.getInterpolatedU((uo * 4.0f).toDouble())
-        val maxU = sprite.getInterpolatedU(((uo + 1.0f) * 4.0f).toDouble())
-        val minV = sprite.getInterpolatedV((vo * 4.0f).toDouble())
-        val maxV = sprite.getInterpolatedV(((vo + 1.0f) * 4.0f).toDouble())
+        // CL14：16×16 网格取一格（上游 getU0/getU1：uOffset 与 density=1/16）。
+        val minU = sprite.getInterpolatedU(uo.toDouble())
+        val maxU = sprite.getInterpolatedU((uo + 1).toDouble())
+        val minV = sprite.getInterpolatedV(vo.toDouble())
+        val maxV = sprite.getInterpolatedV((vo + 1).toDouble())
 
         val size = particleScale.toDouble()
-        // 略微偏离表面防止 Z-fighting
-        val offset = 0.005
+        // 略微偏离表面防止 Z-fighting（上游 0.01 单位≈0.000625 块，本侧取 0.0005）
+        val offset = 0.0005
         val cx = posX - Particle.interpPosX + face.xOffset * offset
         val cy = posY - Particle.interpPosY + face.yOffset * offset
         val cz = posZ - Particle.interpPosZ + face.zOffset * offset
@@ -134,9 +148,14 @@ internal class BulletHoleParticle(
             EnumFacing.Axis.Z -> Axes(size, 0.0, 0.0, 0.0, size, 0.0)
         }
 
-        val light = getBrightnessForRender(partialTicks)
-        val skyLight = light shr 16 and 65535
-        val blockLight = light and 65535
+        // CL14：0-30 tick 从 15 亮度降到 0，颜色同比例乘向黑色（上游 render L183-191）。
+        val lightLevel = (15 - particleAge / 2).coerceAtLeast(0)
+        val colorPercent = lightLevel / 15.0f
+        val red = baseRed * colorPercent
+        val green = baseGreen * colorPercent
+        val blue = baseBlue * colorPercent
+        val light = lightLevel * 16
+
         val corners = arrayOf(
             doubleArrayOf(-1.0, -1.0, maxU.toDouble(), maxV.toDouble()),
             doubleArrayOf(-1.0, 1.0, maxU.toDouble(), minV.toDouble()),
@@ -155,8 +174,8 @@ internal class BulletHoleParticle(
                     cz + az * corner[0] + bz * corner[1],
                 )
                     .tex(corner[2], corner[3])
-                    .color(particleRed, particleGreen, particleBlue, particleAlpha)
-                    .lightmap(skyLight, blockLight)
+                    .color(red, green, blue, particleAlpha)
+                    .lightmap(light, light)
                     .endVertex()
             }
         }

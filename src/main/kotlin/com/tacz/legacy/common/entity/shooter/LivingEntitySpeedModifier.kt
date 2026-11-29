@@ -31,6 +31,18 @@ internal object LivingEntitySpeedModifier {
     private const val WEIGHT_MODIFIER_NAME = "tacz:gun_weight_speed"
 
     /**
+     * DATA-05：重量修正金额（MULTIPLY_BASE 的 amount）。
+     * `factor <= 0` 返回 null = 不干预现有 modifier（上游只在 factor>0 时施加）；
+     * 否则返回 `-weight × factor`，0 表示应移除 modifier。
+     */
+    internal fun weightSpeedAmount(totalWeight: Double, factor: Double): Double? {
+        if (!(factor > 0.0)) {
+            return null
+        }
+        return -totalWeight * factor
+    }
+
+    /**
      * 每服务端 tick 调用，根据持枪状态更新 MOVEMENT_SPEED 的 AttributeModifier。
      */
     fun updateSpeedModifier(shooter: EntityLivingBase, gunData: GunCombatData?) {
@@ -53,10 +65,16 @@ internal object LivingEntitySpeedModifier {
                 val gunId = iGun.getGunId(gunStack)
                 val baseWeight = TACZGunPackRuntimeRegistry.getSnapshot().guns[gunId]?.data?.weight?.toDouble() ?: 0.0
                 val weightMods = TACZGunPropertyResolver.collectGunNumericModifiers(gunStack, iGun, "weight_modifier")
-                val totalWeight = TACZAttachmentModifierRegistry.evalNumeric(weightMods, baseWeight)
+                val baseWithAttachments = TACZAttachmentModifierRegistry.evalNumeric(weightMods, baseWeight)
+                val totalWeight = if (GunScriptHooks.find(gunData, LegacyGunPropertyModification.MODIFY_CACHED_PROPERTY) != null) {
+                    val api = TACZGunScriptAPI.create(shooter, holder, gunStack)
+                    api.modifyCachedProperty(gunData, LegacyGunPropertyModification.WEIGHT, baseWithAttachments.toFloat()).toDouble()
+                } else baseWithAttachments
                 val factor = LegacyConfigManager.server.weightSpeedMultiplier
-                val weightAmount = -totalWeight * factor
-                if (weightAmount != 0.0) {
+                // DATA-05：上游只在 WeightSpeedMultiplier > 0 时施加重量修正（LivingEntitySpeedModifier L38-48）；
+                // 配置成 0/负数时保持现状，不把"负因子 × 重量"变成加速。
+                val weightAmount = weightSpeedAmount(totalWeight, factor)
+                if (weightAmount != null && weightAmount != 0.0) {
                     val currentWeight = speedAttr.getModifier(WEIGHT_SPEED_MODIFIER_UUID)
                     if (currentWeight == null || currentWeight.amount != weightAmount) {
                         speedAttr.removeModifier(WEIGHT_SPEED_MODIFIER_UUID)
@@ -65,7 +83,7 @@ internal object LivingEntitySpeedModifier {
                         // 修复（补测T12）：之前误用 operation=0（ADDITION）导致惩罚强度×10
                         speedAttr.applyModifier(AttributeModifier(WEIGHT_SPEED_MODIFIER_UUID, WEIGHT_MODIFIER_NAME, weightAmount, 1))
                     }
-                } else {
+                } else if (weightAmount != null) {
                     speedAttr.removeModifier(WEIGHT_SPEED_MODIFIER_UUID)
                 }
             } else {
@@ -87,12 +105,14 @@ internal object LivingEntitySpeedModifier {
                 val attachIds = TACZGunPropertyResolver.collectAttachmentIds(gunStack, iGun)
                 var dBase = 0f; var dAim = 0f; var dReload = 0f
                 for (id in attachIds) {
-                    val msObj = TACZGunPropertyResolver.attachmentDataFor(snapshot, id, exclusiveMap)
-                        ?.raw?.get("movement_speed")
-                        ?.takeIf(com.google.gson.JsonElement::isJsonObject)?.asJsonObject ?: continue
-                    dBase += msObj.get("base")?.takeIf(com.google.gson.JsonElement::isJsonPrimitive)?.asFloat ?: 0f
-                    dAim += msObj.get("aim")?.takeIf(com.google.gson.JsonElement::isJsonPrimitive)?.asFloat ?: 0f
-                    dReload += msObj.get("reload")?.takeIf(com.google.gson.JsonElement::isJsonPrimitive)?.asFloat ?: 0f
+                    val ms = TACZGunPropertyResolver.attachmentDataFor(snapshot, id, exclusiveMap)
+                        ?.modifiers
+                        ?.get("movement_speed")
+                        ?.getValue() as? com.tacz.legacy.common.resource.TACZMovementSpeedModifierValue
+                        ?: continue
+                    dBase += ms.base
+                    dAim += ms.aim
+                    dReload += ms.reload
                 }
                 targetSpeed += when {
                     holder.reloadStateType.isReloading() -> dReload

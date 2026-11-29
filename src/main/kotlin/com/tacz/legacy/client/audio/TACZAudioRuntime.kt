@@ -103,7 +103,16 @@ internal object TACZAudioRuntime {
                 val assetLocation = descriptor?.assetLocation
                 val instance = if (descriptor != null && descriptor.probeStatus.dedicatedCompatible && assetLocation != null && descriptor.exists) {
                     // 传 assetLocation 下去：buffer 缓存失效时（SoundSystem 重启过）引擎要靠它按需重建
-                    TACZOpenALSoundEngine.play(entity, soundId, volume, pitch, distance, assetLocation)
+                    // AU01/AU03：动画音（长音源）走实体跟踪 + 高频并发配额（上游 playAnimationSound 语义）
+                    TACZOpenALSoundEngine.play(
+                        entity, soundId, volume, pitch, distance, assetLocation,
+                        trackEntity = origin == TACZAudioRequestOrigin.ANIMATION,
+                        concurrencyLimit = if (origin == TACZAudioRequestOrigin.ANIMATION) {
+                            TACZOpenALSoundEngine.HIGH_FREQUENCY_CONCURRENCY_LIMIT
+                        } else {
+                            0
+                        },
+                    )
                 } else {
                     null
                 }

@@ -1,6 +1,7 @@
 package com.tacz.legacy.common.network.message.event
 
-import com.tacz.legacy.api.entity.ReloadState
+import com.tacz.legacy.client.gameplay.LegacyClientPlayerGunBridge
+import net.minecraft.client.entity.EntityPlayerSP
 import com.tacz.legacy.api.event.GunReloadEvent
 import io.netty.buffer.ByteBuf
 import net.minecraft.client.Minecraft
@@ -42,6 +43,9 @@ public class ServerMessageReload() : IMessage {
             mc.addScheduledTask {
                 val world = mc.world ?: return@addScheduledTask
                 val entity = world.getEntityByID(message.entityId)
+                if (entity is EntityPlayerSP && entity === mc.player) {
+                    LegacyClientPlayerGunBridge.onReloadAccepted(entity, message.gunItemStack)
+                }
                 if (entity is EntityLivingBase) {
                     MinecraftForge.EVENT_BUS.post(GunReloadEvent(entity, message.gunItemStack, Side.CLIENT))
                 }

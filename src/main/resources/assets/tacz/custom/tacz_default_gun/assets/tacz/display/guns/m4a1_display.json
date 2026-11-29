@@ -1,4 +1,5 @@
 {
+  "ads_preset": "tacz:renew",
   "model": "tacz:gun/m4a1_geo",
   "texture": "tacz:gun/uv/m4a1",
   "lod": {
@@ -10,6 +11,7 @@
   "animation": "tacz:m4a1",
   "use_default_animation": "rifle",
   "third_person_animation": "default",
+  "state_machine": "tacz:m4a1_state_machine",
   "transform": {
     "scale": {
       "thirdperson": [0.6, 0.6, 0.6],
@@ -18,12 +20,25 @@
     }
   },
   "muzzle_flash": {
+    "type": "renew",
     "texture": "tacz:flash/common_muzzle_flash",
-    "scale": 0.75
+    "scale": 0.65,
+    "smoke_scale": 1.25,
+    "initial_speed_scale": 1.5,
+    "smoke_directions": [
+      { "plane_angle": 40, "out_angle": 0 },
+      { "plane_angle": -40, "out_angle": 0 },
+      { "plane_angle": 140, "out_angle": 0 },
+      { "plane_angle": -140, "out_angle": 0 }
+    ],
+    "smoke_spread_angle": 12
   },
   "iron_zoom": 1.33,
-  "zoom_model_fov": 55,
+  "model_fov": 60,
+  "zoom_model_fov": 40,
   "shell": {
+    //"model": "tacz:gun/lod/ak47",
+    //"texture": "tacz:gun/lod/ak47",
     "initial_velocity": [5, 2, 1],
     "random_velocity": [1, 1, 0.25],
     "acceleration": [0.0, -10, 0.0],
@@ -33,10 +48,6 @@
   "sounds": {
     "shoot": "tacz:m4a1/m4a1_shoot",
     "shoot_3p": "tacz:m4a1/m4a1_shoot_3p",
-    "reload_empty": "tacz:m4a1/m4a1_reload_empty",
-    "reload_tactical": "tacz:m4a1/m4a1_reload_tactical",
-    "inspect": "tacz:m4a1/m4a1_inspect",
-    "inspect_empty": "tacz:m4a1/m4a1_inspect_empty",
     "draw": "tacz:m4a1/m4a1_draw",
     "put_away": "tacz:m4a1/m4a1_put_away",
     "silence": "tacz:m4a1/m4a1_silence",
@@ -44,15 +55,24 @@
     "melee_push": "tacz:melee_stock/melee_stock_01",
     "melee_stock": "tacz:melee_stock/melee_stock_02"
   },
+  // 副手枪械显示
   "offhand_show": {
-    "pos": [1, 19, 4],
-    "rotate": [0, 0, 50],
+    // 位置，和基岩版的数值显示一致
+    // 默认是 [-2, 20, 3.5]
+    "pos": [2, 18, 3.5],
+    // 旋转，单位为角度，默认就是 [0, 0, -30]
+    "rotate": [0, 0, 60],
+    // 缩放，默认就是 [0.6, 0.6, 0.6]
     "scale": [0.5, 0.5, 0.5]
   },
+  // 快捷栏枪械显示
+  // 没有此字段，不显示快捷栏枪械
   "hotbar_show": {
+    // 快捷栏索引，默认是 0-8，共九个，但是实际上除去主手，只能显示八个
+    // 没有的，则不会显示
     "0": {
-      "pos": [-1, 19, 3],
-      "rotate": [-180, 0, 130],
+      "pos": [-2, 18, 3],
+      "rotate": [-180, 0, 120],
       "scale": [0.5, 0.5, 0.5]
     }
   }

@@ -38,6 +38,8 @@ import net.minecraftforge.common.crafting.JsonContext
 import net.minecraftforge.oredict.OreDictionary
 import net.minecraftforge.fml.common.registry.ForgeRegistries
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 
 internal data class LegacyGunSmithIngredient(
     val ingredient: Ingredient,
@@ -249,7 +251,8 @@ internal object LegacyGunSmithingRuntime {
             .filter { recipe -> selectedNamespaces.isEmpty() || recipe.sourceNamespace in selectedNamespaces }
             .filter { recipe -> normalizedSearch.isBlank() || matchesSearch(recipe, normalizedSearch) }
             .filter { recipe -> !byHandOnly || matchesHeldItem(recipe.result, heldStack) }
-            .sortedWith(compareBy<LegacyGunSmithRecipe>({ it.sourceNamespace }, { it.id.toString() }))
+            // S7（§9.4 基线补齐）：tacz 官方命名空间优先（对齐上游 ContentPackOrder.NAMESPACE_ORDER），其余字典序。
+            .sortedWith(compareBy<LegacyGunSmithRecipe>({ if (it.sourceNamespace == "tacz") 0 else 1 }, { it.sourceNamespace }, { it.id.toString() }))
             .toList()
     }
 
@@ -292,13 +295,31 @@ internal object LegacyGunSmithingRuntime {
         applyConsumptionPlan(player, plan)
         val output = recipe.result.copy()
         if (!player.world.isRemote) {
-            // 与上游一致直接放入背包，背包满时才掉落在脚下（原实现总是生成掉落物，可能被他人捡走）
-            ItemHandlerHelper.giveItemToPlayer(player, output.copy())
+            // 与上游一致直接放入背包，背包满时才掉落在脚下（原实现总是生成掉落物，可能被他人捡走）。
+            // S3.1（对齐上游 GunSmithTableMenu#quickMoveStack）：结果按 min(maxStackSize, 127) 分批给出，
+            // 单批超 127 的实体/NBT 数量是 byte 会溢出；本侧保留"背包优先"差异（上游全部直接掉落，
+            // 每批 setPickUpDelay(0)），塞不下的部分逐批掉落，登记 UPSTREAM-DIFF §7。
+            planOutputBatches(output).forEach { ItemHandlerHelper.giveItemToPlayer(player, it) }
         }
         player.inventory.markDirty()
         player.inventoryContainer.detectAndSendChanges()
         player.openContainer.detectAndSendChanges()
         return output
+    }
+
+    /**
+     * 上游 GunSmithTableMenu#quickMoveStack 的 while+split 语义（S3.1）：
+     * `stackLimit = max(1, min(result.maxStackSize, 127))`，128 上限来自
+     * "Item counts in entity packets are bytes"（上游注释）。
+     */
+    internal fun planOutputBatches(result: ItemStack): List<ItemStack> {
+        val stackLimit = max(1, min(result.maxStackSize, Byte.MAX_VALUE.toInt()))
+        val batches = ArrayList<ItemStack>()
+        val remaining = result.copy()
+        while (!remaining.isEmpty) {
+            batches.add(remaining.splitStack(stackLimit).copy())
+        }
+        return batches
     }
 
     fun packName(snapshot: TACZRuntimeSnapshot, recipe: LegacyGunSmithRecipe): String? {
@@ -319,8 +340,16 @@ internal object LegacyGunSmithingRuntime {
         val context = JsonContext(definition.id.namespace)
         return runCatching {
             val result = buildResultStack(resultObject, context)
+            // DATA-01（对齐上游 GunSmithTableIngredientSerializer:13-25）：材料格式非法
+            // （非 object / 缺 item）→ 整条配方拒绝。旧 mapNotNull 会静默丢掉坏材料，
+            // 配方以缺料状态注册（少交材料即可合成）；上游序列化器对坏材料直接抛错。
             val materials = root.getAsJsonArray("materials")
-                ?.mapNotNull { materialElement -> parseMaterial(materialElement, context) }
+                ?.map { element ->
+                    parseMaterial(element, context)
+                        ?: throw com.google.gson.JsonParseException(
+                            "Invalid gunsmith material (expected object with item): $element"
+                        )
+                }
                 .orEmpty()
             LegacyGunSmithRecipe(
                 id = definition.id,
@@ -540,6 +569,8 @@ internal object LegacyGunSmithingRuntime {
         val gunId = contextualId(context, result, "id")
         val stack = ItemStack(LegacyItems.MODERN_KINETIC_GUN, JsonUtils.getInt(result, "count", 1).coerceAtLeast(1))
         LegacyItems.MODERN_KINETIC_GUN.setGunId(stack, gunId)
+        // DATA-13：先按 default_attached 预装，再覆盖配方显式配件（对齐上游 putAllVirtualAttachment 顺序）。
+        LegacyItems.MODERN_KINETIC_GUN.installDefaultAttachments(stack)
         val firstFireMode = GunDataAccessor.getGunData(gunId)?.fireModesSet?.firstOrNull()?.let(::parseFireMode)
         LegacyItems.MODERN_KINETIC_GUN.setFireMode(stack, firstFireMode ?: FireMode.UNKNOWN)
         LegacyItems.MODERN_KINETIC_GUN.setCurrentAmmoCount(stack, JsonUtils.getInt(result, "ammo_count", 0).coerceAtLeast(0))

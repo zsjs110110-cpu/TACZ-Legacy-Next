@@ -14,6 +14,39 @@ import java.util.zip.ZipOutputStream
 
 class TACZGunPackRuntimeTest {
     @Test
+    fun `script overlays load without indexes and keep Lua resource domains separate`() {
+        val gameDir = Files.createTempDirectory("tacz-script-overlay").toFile()
+        try {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            val packs = File(gameDir, "tacz").apply { mkdirs() }
+            val directory = File(packs, "directory-overlay").apply { mkdirs() }
+            File(directory, "gunpack.meta.json").writeText("""{"namespace":"overlay"}""")
+            val clientScript = File(directory, "assets/overlay/scripts/shared.lua")
+            clientScript.parentFile.mkdirs()
+            clientScript.writeText("""return { side = "client" }""")
+
+            ZipOutputStream(FileOutputStream(File(packs, "data-overlay.zip"))).use { zip ->
+                writeEntry(zip, "gunpack.meta.json", """{"namespace":"overlay_data"}""")
+                writeEntry(zip, "data/overlay/scripts/shared.lua", """return { side = "data" }""")
+                writeEntry(zip, "assets/overlay/scripts/client_only.lua", """return { side = "client_only" }""")
+            }
+
+            val snapshot = TACZGunPackRuntimeRegistry.reload(gameDir)
+            val shared = ResourceLocation("overlay", "shared")
+            val clientOnly = ResourceLocation("overlay", "client_only")
+            assertEquals(setOf("directory-overlay", "data-overlay.zip"), snapshot.packs.keys)
+            assertEquals(setOf(shared), snapshot.dataScripts.keys)
+            assertEquals(setOf(shared, clientOnly), snapshot.clientScripts.keys)
+            assertEquals("data", TACZDataScriptManager.getScript(shared)?.get("side")?.tojstring())
+            assertEquals(null, TACZDataScriptManager.getScript(clientOnly))
+            assertEquals("""return { side = "client" }""", snapshot.clientScripts[shared])
+        } finally {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            gameDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `exporter loads bundled default pack and modern kinetic gun resolves loaded id`() {
         val gameDir = Files.createTempDirectory("tacz-runtime").toFile()
         try {
@@ -90,6 +123,107 @@ class TACZGunPackRuntimeTest {
             assertTrue(snapshot.packInfos.containsKey("demo"))
             assertTrue(snapshot.guns.containsKey(ResourceLocation("demo", "test_rifle")))
             assertTrue(snapshot.issues.any { it.contains("broken_pack.zip") })
+        } finally {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            gameDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `scanner reports and excludes injectors with unsupported outer conditions`() {
+        val gameDir = Files.createTempDirectory("tacz-loot-conditions").toFile()
+        try {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            val packDirectory = File(gameDir, "tacz").apply { mkdirs() }
+            val nestedCondition = """{"condition":"minecraft:random_chance","chance":1.0}"""
+            val fieldsByInjector = mapOf(
+                "chance_true" to ""","conditions":[$nestedCondition]""",
+                "chance_false" to ""","conditions":[{"condition":"minecraft:random_chance","chance":0.0}]""",
+                "malformed" to ""","conditions":null""",
+                "empty" to ""","conditions":[]""",
+                "omitted" to "",
+            )
+            FileOutputStream(File(packDirectory, "conditional_loot.zip")).use { output ->
+                ZipOutputStream(output).use { zip ->
+                    writeEntry(zip, "gunpack.meta.json", """{"namespace":"conditional_loot"}""")
+                    writeEntry(zip, "assets/conditional_loot/gunpack_info.json", """{"version":"1.0.0"}""")
+                    fieldsByInjector.forEach { (id, outerConditions) ->
+                        val json = """
+                            {
+                              "loot_table":"minecraft:chests/spawn_bonus_chest",
+                              "pools":[{"rolls":1,"conditions":[$nestedCondition],
+                                "entries":[{"type":"item","name":"minecraft:stick"}]}]
+                              $outerConditions
+                            }
+                        """.trimIndent()
+                        writeEntry(zip, "data/conditional_loot/tacz_loot_injectors/$id.json", json)
+                    }
+                }
+            }
+
+            val snapshot = TACZGunPackRuntimeRegistry.reload(gameDir)
+
+            assertEquals(
+                setOf(ResourceLocation("conditional_loot", "empty"), ResourceLocation("conditional_loot", "omitted")),
+                snapshot.lootInjections.map { it.id }.toSet(),
+            )
+            snapshot.lootInjections.forEach { injection ->
+                val poolCondition = injection.pools[0].asJsonObject.getAsJsonArray("conditions")[0].asJsonObject
+                assertEquals("minecraft:random_chance", poolCondition.get("condition").asString)
+            }
+            for (id in listOf("chance_true", "chance_false")) {
+                assertTrue(snapshot.issues.any { "conditional_loot:$id" in it && "unsupported" in it })
+            }
+            assertTrue(snapshot.issues.any { "conditional_loot:malformed" in it && "must be a JSON array" in it })
+        } finally {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            gameDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `DATA-17 pack without meta is rejected`() {
+        val gameDir = Files.createTempDirectory("tacz-runtime-no-meta").toFile()
+        try {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            val packDirectory = File(gameDir, "tacz").apply { mkdirs() }
+            FileOutputStream(File(packDirectory, "no_meta.zip")).use { output ->
+                ZipOutputStream(output).use { zip ->
+                    writeEntry(zip, "data/nometa/index/guns/x.json", "{}")
+                }
+            }
+
+            val snapshot = TACZGunPackRuntimeRegistry.reload(gameDir)
+
+            assertTrue(snapshot.issues.any { it.contains("no_meta.zip") && it.contains("missing gunpack.meta.json") })
+            assertTrue(!snapshot.packs.containsKey("nometa"))
+        } finally {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            gameDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `DATA-17 pack with unmatched dependency is rejected`() {
+        val gameDir = Files.createTempDirectory("tacz-runtime-bad-dependency").toFile()
+        try {
+            TACZGunPackRuntimeRegistry.clearForTests()
+            val packDirectory = File(gameDir, "tacz").apply { mkdirs() }
+            FileOutputStream(File(packDirectory, "bad_dependency.zip")).use { output ->
+                ZipOutputStream(output).use { zip ->
+                    writeEntry(zip, "gunpack.meta.json", """
+                        {
+                          "namespace": "baddep",
+                          "dependencies": { "missing_mod_for_test": "1.0.0" }
+                        }
+                    """.trimIndent())
+                }
+            }
+
+            val snapshot = TACZGunPackRuntimeRegistry.reload(gameDir)
+
+            assertTrue(snapshot.issues.any { it.contains("bad_dependency.zip") && it.contains("dependency versions not matched") })
+            assertTrue(!snapshot.packs.containsKey("baddep"))
         } finally {
             TACZGunPackRuntimeRegistry.clearForTests()
             gameDir.deleteRecursively()

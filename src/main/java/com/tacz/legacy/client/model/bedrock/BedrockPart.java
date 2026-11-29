@@ -85,23 +85,34 @@ public class BedrockPart {
         this.translateAndRotateAndScale();
 
         boolean needsLightRestore = false;
+        boolean disabledLighting = false;
         float prevBrightnessX = 0;
         float prevBrightnessY = 0;
         if (subtreeIlluminated && !inheritedIllumination) {
             prevBrightnessX = OpenGlHelper.lastBrightnessX;
             prevBrightnessY = OpenGlHelper.lastBrightnessY;
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, 240, 240);
+            // CL13：illuminated 子树必须真正不受方向光影响（上游 UnshadedVertexConsumer）。
+            // 1.12 固定管线里只改 lightmap 仍会被法线光照压暗，这里同时在边界关闭 GL_LIGHTING。
+            if (GL11.glIsEnabled(GL11.GL_LIGHTING)) {
+                GlStateManager.disableLighting();
+                disabledLighting = true;
+            }
             needsLightRestore = true;
         }
 
         if (renderSelf && !this.cubes.isEmpty()) {
-            Tessellator tessellator = Tessellator.getInstance();
-            BufferBuilder buffer = tessellator.getBuffer();
-            buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_NORMAL);
-            for (BedrockCube cube : this.cubes) {
-                cube.compile(buffer);
+            // S4.2: VBO 上下文激活且烘焙可用时走静态顶点（与下面即时路径逐位一致，单测锁定），
+            // 否则回退 Tessellator 即时模式（现状）。
+            if (!com.tacz.legacy.client.renderer.vbo.LegacyGunVboCache.drawPart(this)) {
+                Tessellator tessellator = Tessellator.getInstance();
+                BufferBuilder buffer = tessellator.getBuffer();
+                buffer.begin(GL11.GL_QUADS, DefaultVertexFormats.POSITION_TEX_NORMAL);
+                for (BedrockCube cube : this.cubes) {
+                    cube.compile(buffer);
+                }
+                tessellator.draw();
             }
-            tessellator.draw();
         }
 
         for (BedrockPart part : this.children) {
@@ -109,6 +120,9 @@ public class BedrockPart {
         }
 
         if (needsLightRestore) {
+            if (disabledLighting) {
+                GlStateManager.enableLighting();
+            }
             OpenGlHelper.setLightmapTextureCoords(OpenGlHelper.lightmapTexUnit, prevBrightnessX, prevBrightnessY);
         }
 

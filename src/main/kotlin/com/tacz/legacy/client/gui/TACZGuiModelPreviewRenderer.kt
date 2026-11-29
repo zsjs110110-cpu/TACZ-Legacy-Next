@@ -18,6 +18,7 @@ import com.tacz.legacy.client.resource.pojo.display.attachment.AttachmentDisplay
 import com.tacz.legacy.client.resource.pojo.display.block.BlockDisplay
 import com.tacz.legacy.client.resource.pojo.display.gun.GunDisplay
 import com.tacz.legacy.common.item.LegacyBlockItem
+import com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport
 import com.tacz.legacy.common.resource.TACZGunPackPresentation
 import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
 import com.tacz.legacy.common.resource.TACZRuntimeSnapshot
@@ -53,7 +54,7 @@ internal object TACZGuiPreviewResolver {
         }
         val item = stack.item
         return when (item) {
-            is IGun -> TACZGunPackPresentation.resolveGunDisplayId(snapshot, item.getGunId(stack))
+            is IGun -> LegacyRuntimeTooltipSupport.resolveGunDisplayId(stack, item)
                 ?.let { PreviewTarget(PreviewKind.GUN, it) }
             is IAttachment -> TACZGunPackPresentation.resolveAttachmentDisplayId(snapshot, item.getAttachmentId(stack))
                 ?.let { PreviewTarget(PreviewKind.ATTACHMENT, it) }
@@ -71,7 +72,8 @@ internal object TACZGuiModelPreviewRenderer {
         val modelId: ResourceLocation,
         val modelData: TACZClientAssetManager.ModelData,
         val textureLocation: ResourceLocation,
-        val scaleMultiplier: Float,
+        /** GUI03：保留作者 display transform 的逐轴比例（上游 fixed xyz 直用，不做平均）。 */
+        val scaleMultiplier: Vector3f,
         val verticalOffset: Float,
         /**
          * 附件专用：ClientAttachmentIndex 里的 BedrockAttachmentModel 会在构造器隐藏 division
@@ -132,7 +134,7 @@ internal object TACZGuiModelPreviewRenderer {
         GlStateManager.pushMatrix()
         GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f)
         GlStateManager.translate(centerX, centerY, 300.0f)
-        GlStateManager.scale(scale * scaleMultiplier, scale * scaleMultiplier, scale * scaleMultiplier)
+        GlStateManager.scale(scale * scaleMultiplier.x, scale * scaleMultiplier.y, scale * scaleMultiplier.z)
         GlStateManager.rotate(180.0f, 0.0f, 0.0f, 1.0f)
         GlStateManager.rotate(yaw, 0.0f, 1.0f, 0.0f)
         GlStateManager.rotate(pitch, 1.0f, 0.0f, 0.0f)
@@ -246,7 +248,7 @@ internal object TACZGuiModelPreviewRenderer {
             modelId = modelId,
             modelData = modelData,
             textureLocation = textureLocation,
-            scaleMultiplier = 1.0f,
+            scaleMultiplier = Vector3f(1.0f, 1.0f, 1.0f),
             verticalOffset = 1.65f,
             attachmentModel = attachmentModel,
         )
@@ -277,7 +279,7 @@ internal object TACZGuiModelPreviewRenderer {
             modelId = modelId,
             modelData = modelData,
             textureLocation = textureLocation,
-            scaleMultiplier = 1.0f,
+            scaleMultiplier = Vector3f(1.0f, 1.0f, 1.0f),
             verticalOffset = 1.4f,
         )
     }
@@ -301,7 +303,7 @@ internal object TACZGuiModelPreviewRenderer {
         GlStateManager.pushMatrix()
         GlStateManager.color(1.0f, 1.0f, 1.0f, 1.0f)
         GlStateManager.translate(centerX, centerY, 300.0f)
-        GlStateManager.scale(scale * resolved.scaleMultiplier, scale * resolved.scaleMultiplier, scale * resolved.scaleMultiplier)
+        GlStateManager.scale(scale * resolved.scaleMultiplier.x, scale * resolved.scaleMultiplier.y, scale * resolved.scaleMultiplier.z)
         GlStateManager.rotate(180.0f, 0.0f, 0.0f, 1.0f)
         GlStateManager.rotate(yaw, 0.0f, 1.0f, 0.0f)
         GlStateManager.rotate(pitch, 1.0f, 0.0f, 0.0f)
@@ -423,12 +425,15 @@ internal object TACZGuiModelPreviewRenderer {
         }
     }
 
-    private fun transformScaleMultiplier(scale: TransformScale?, fallback: Float): Float {
-        val vector = scale?.fixed ?: scale?.thirdPerson ?: scale?.ground ?: return fallback
-        return averageScale(vector).coerceIn(0.35f, 2.25f)
+    private fun transformScaleMultiplier(scale: TransformScale?, fallback: Float): Vector3f {
+        val vector = scale?.fixed ?: scale?.thirdPerson ?: scale?.ground
+            ?: return Vector3f(fallback, fallback, fallback)
+        // 非有限值回退到安全比例；其余逐轴保留（不再 clamp/平均，避免破坏作者比例）。
+        if (!vector.x.isFinite() || !vector.y.isFinite() || !vector.z.isFinite()) {
+            return Vector3f(fallback, fallback, fallback)
+        }
+        return Vector3f(vector.x, vector.y, vector.z)
     }
-
-    private fun averageScale(vector: Vector3f): Float = (vector.x + vector.y + vector.z) / 3.0f
 
     private val MATRIX_BUFFER = BufferUtils.createFloatBuffer(16)
     private const val GUN_PREVIEW_SIDE_YAW: Float = 90.0f

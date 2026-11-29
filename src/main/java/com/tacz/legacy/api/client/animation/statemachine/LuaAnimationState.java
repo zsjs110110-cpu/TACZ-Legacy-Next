@@ -2,12 +2,12 @@ package com.tacz.legacy.api.client.animation.statemachine;
 
 import com.tacz.legacy.TACZLegacy;
 import org.luaj.vm2.*;
-import org.luaj.vm2.lib.jse.CoerceJavaToLua;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import com.tacz.legacy.common.resource.LuaSafeCoerce;
 
 public class LuaAnimationState<T extends AnimationStateContext> implements AnimationState<T> {
     private static final Set<String> REPORTED_ERRORS = ConcurrentHashMap.newKeySet();
@@ -31,7 +31,7 @@ public class LuaAnimationState<T extends AnimationStateContext> implements Anima
     public void update(T context) {
         if (updateFunction != null) {
             try {
-                updateFunction.call(scriptTable, CoerceJavaToLua.coerce(context));
+                updateFunction.call(scriptTable, LuaSafeCoerce.coerce(context));
             } catch (LuaError e) {
                 reportError("update", e);
             }
@@ -42,7 +42,7 @@ public class LuaAnimationState<T extends AnimationStateContext> implements Anima
     public void entryAction(T context) {
         if (enterFunction != null) {
             try {
-                enterFunction.call(scriptTable, CoerceJavaToLua.coerce(context));
+                enterFunction.call(scriptTable, LuaSafeCoerce.coerce(context));
             } catch (LuaError e) {
                 reportError("entry", e);
             }
@@ -53,7 +53,7 @@ public class LuaAnimationState<T extends AnimationStateContext> implements Anima
     public void exitAction(T context) {
         if (exitFunction != null) {
             try {
-                exitFunction.call(scriptTable, CoerceJavaToLua.coerce(context));
+                exitFunction.call(scriptTable, LuaSafeCoerce.coerce(context));
             } catch (LuaError e) {
                 reportError("exit", e);
             }
@@ -66,7 +66,7 @@ public class LuaAnimationState<T extends AnimationStateContext> implements Anima
             LuaString conditionToLua = LuaString.valueOf(condition);
             LuaValue nextStateTable;
             try {
-                nextStateTable = transitionFunction.call(scriptTable, CoerceJavaToLua.coerce(context), conditionToLua);
+                nextStateTable = transitionFunction.call(scriptTable, LuaSafeCoerce.coerce(context), conditionToLua);
             } catch (LuaError e) {
                 reportError("transition", e);
                 return null;

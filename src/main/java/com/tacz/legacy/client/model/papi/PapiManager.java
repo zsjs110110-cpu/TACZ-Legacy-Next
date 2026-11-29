@@ -26,6 +26,7 @@ public final class PapiManager {
     static {
         addPapi(PlayerNamePapi.NAME, new PlayerNamePapi());
         addPapi(AmmoCountPapi.NAME, new AmmoCountPapi());
+        addPapi(RangefinderPapi.NAME, new RangefinderPapi());
     }
 
     public static void addPapi(String textKey, Function<ItemStack, String> function) {

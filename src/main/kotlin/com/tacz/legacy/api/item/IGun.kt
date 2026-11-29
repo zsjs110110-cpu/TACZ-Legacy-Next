@@ -15,6 +15,20 @@ public interface IGun {
     public fun getGunId(stack: ItemStack): ResourceLocation
     public fun setGunId(stack: ItemStack, gunId: ResourceLocation?)
 
+    /**
+     * 枪械 display ID（NBT 原样读取，不校验该 display 是否已加载）。
+     *
+     * 对齐上游 `GunItemDataAccessor#getGunDisplayId`：NBT 字符串缺失或无法解析时
+     * 返回 `DefaultAssets.DEFAULT_GUN_DISPLAY_ID`；消费端（tooltip/渲染）仍需自行
+     * 对未加载的 display 回退到枪械默认 display（见 `LegacyRuntimeTooltipSupport`）。
+     */
+    public fun getGunDisplayId(stack: ItemStack): ResourceLocation
+
+    /**
+     * 写入枪械 display ID。传 null 不修改 NBT（对齐上游）；空字符串等非法值在读取时回退默认。
+     */
+    public fun setGunDisplayId(stack: ItemStack, gunDisplayId: ResourceLocation?)
+
     public fun getAimingZoom(stack: ItemStack): Float
 
     public fun getFireMode(stack: ItemStack): FireMode
@@ -108,6 +122,8 @@ public interface IGun {
         // X-48：对齐上游 GunItemDataAccessor.GUN_MAX_DUMMY_AMMO
         public const val MAX_DUMMY_AMMO_TAG: String = "MaxDummyAmmo"
         public const val GUN_ID_TAG: String = "GunId"
+        // API-07：对齐上游 GunItemDataAccessor.GUN_DISPLAY_ID_TAG
+        public const val GUN_DISPLAY_ID_TAG: String = "GunDisplayId"
         public const val FIRE_MODE_TAG: String = "GunFireMode"
         public const val AMMO_COUNT_TAG: String = "GunCurrentAmmoCount"
         public const val BULLET_IN_BARREL_TAG: String = "HasBulletInBarrel"

@@ -80,6 +80,9 @@ internal object TACZDataScriptManager {
         // 建立沙盒：枪包脚本只能通过 require 引用其它枪包脚本，不允许读取/执行本地文件
         g.set("dofile", LuaValue.NIL)
         g.set("loadfile", LuaValue.NIL)
+        // S9 F01：require 搜索器截断为仅 preload——默认的文件/Java 类搜索器允许
+        // require("os")/("io")/("luajava") 恢复系统库，必须摘除（安全记录 2026-11-12 F01）。
+        LuaSandbox.hardenRequireToPreload(g)
 
         // 注入全局常量：ReloadState.StateType 枚举
         for (stateType in ReloadState.StateType.entries) {
@@ -91,17 +94,13 @@ internal object TACZDataScriptManager {
         }
 
         // 预注册所有脚本到 package.preload 以支持 require
-        snapshot.dataScripts.forEach { (id, src) ->
+        // DATA-09：与 getScript 共享同一份缓存（对齐上游 ScriptManager 的共享 supplier），
+        // 避免直接调用与 require 各编译一次、各自持有不同 LuaTable。
+        snapshot.dataScripts.forEach { (id, _) ->
             val moduleName = "${id.namespace}_${id.path}"
             g.get("package").get("preload").set(moduleName, object : LuaFunction() {
-                private var loaded: LuaTable? = null
                 override fun call(modname: LuaValue, env: LuaValue): LuaValue {
-                    loaded?.let { return it }
-                    val chunk = g.load(StringReader(src), moduleName)
-                    val result = chunk.call()
-                    val table = result.checktable(1)
-                    loaded = table
-                    return table
+                    return getScript(id) ?: LuaValue.NIL
                 }
             })
         }

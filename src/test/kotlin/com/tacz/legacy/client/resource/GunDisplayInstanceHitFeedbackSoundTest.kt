@@ -40,8 +40,8 @@ class GunDisplayInstanceHitFeedbackSoundTest {
         checkSounds.isAccessible = true
         checkSounds.invoke(instance, display)
 
-        assertEquals(ResourceLocation("tacz", SoundManager.HEAD_HIT_SOUND), instance.getSound(SoundManager.HEAD_HIT_SOUND))
-        assertEquals(ResourceLocation("tacz", SoundManager.FLESH_HIT_SOUND), instance.getSound(SoundManager.FLESH_HIT_SOUND))
-        assertEquals(ResourceLocation("tacz", SoundManager.KILL_SOUND), instance.getSound(SoundManager.KILL_SOUND))
+        assertEquals(ResourceLocation("tacz", SoundManager.HEAD_HIT_SOUND), instance.getSound(SoundManager.HEAD_HIT_SOUND)?.sound)
+        assertEquals(ResourceLocation("tacz", SoundManager.FLESH_HIT_SOUND), instance.getSound(SoundManager.FLESH_HIT_SOUND)?.sound)
+        assertEquals(ResourceLocation("tacz", SoundManager.KILL_SOUND), instance.getSound(SoundManager.KILL_SOUND)?.sound)
     }
 }

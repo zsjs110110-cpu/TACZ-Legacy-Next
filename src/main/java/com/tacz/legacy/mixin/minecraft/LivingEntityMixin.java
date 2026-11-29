@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 import java.util.function.Supplier;
+import com.tacz.legacy.common.resource.LuaSafeCoerce;
 
 /**
  * 将 IGunOperator 和 KnockBackModifier 接口注入到所有 EntityLivingBase 上。
@@ -50,6 +51,9 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
     private LivingEntityBolt tacz$bolt;
 
     @Unique
+    private LivingEntityUnload tacz$unload;
+
+    @Unique
     private LivingEntityFireSelect tacz$fireSelect;
 
     @Unique
@@ -74,6 +78,7 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
         tacz$bolt = new LivingEntityBolt(self, tacz$dataHolder, tacz$drawGun, tacz$shoot);
         tacz$fireSelect = new LivingEntityFireSelect(self, tacz$dataHolder);
         tacz$melee = new LivingEntityMelee(self, tacz$dataHolder, tacz$drawGun);
+        tacz$unload = new LivingEntityUnload(self, tacz$dataHolder, tacz$drawGun, tacz$shoot, tacz$melee);
         tacz$sprint = new LivingEntitySprint(self, tacz$dataHolder);
         tacz$ammoCheck = new LivingEntityAmmoCheck(self, tacz$dataHolder);
     }
@@ -154,6 +159,11 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
     }
 
     @Override
+    public void unloadAmmo() {
+        tacz$unload.unloadAmmo();
+    }
+
+    @Override
     public void fireSelect() {
         tacz$fireSelect.fireSelect();
     }
@@ -173,27 +183,22 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
         tacz$zoom.zoom();
     }
 
+    @Inject(method = "onUpdate", at = @At("HEAD"))
+    private void tacz$onUpdate(CallbackInfo ci) {
+        // 施工图 S1：趴下中不再满足条件（切枪/跳起/骑乘/入水）时站起并回同步，对齐上游 tickCrawling。
+        tacz$crawl.tickCrawling();
+    }
+
     @Override
     public void crawl() {
         tacz$crawl.crawl();
     }
 
     @Override
-    public ShootResult shoot(Supplier<Float> pitch, Supplier<Float> yaw, long timestamp, float chargeProgress) {
+    public ShootResult shoot(Supplier<Float> pitch, Supplier<Float> yaw, long timestamp, float chargeProgress, boolean hasChargeContext) {
         EntityLivingBase self = (EntityLivingBase) (Object) this;
         if (!self.world.isRemote) {
-            // 客户端在本地独立计时换弹/拉栓，服务端则在收到请求后的下一个服务端 tick 才开始计时，
-            // 因此服务端总是比客户端晚结束（最多约一个 tick + 网络抖动）。若不处理，客户端认为换弹已结束
-            // 并播放开火动画，而服务端以 IS_RELOADING 拒绝，出现“只有动画没有子弹”的幽灵射击。
-            // 这里以 SYNC_GRACE_MS 的提前量推进一次状态：若在宽限时间内即可结束，就视为已经结束。
-            if (tacz$dataHolder.reloadStateType.isReloading() && tacz$dataHolder.reloadTimestamp > 0) {
-                long originalTimestamp = tacz$dataHolder.reloadTimestamp;
-                tacz$dataHolder.reloadTimestamp = originalTimestamp - LivingEntityShoot.SYNC_GRACE_MS;
-                tacz$reload.tickReload();
-                if (tacz$dataHolder.reloadStateType.isReloading()) {
-                    tacz$dataHolder.reloadTimestamp = originalTimestamp;
-                }
-            }
+            // Bolt timing still uses client prediction. Reload timing is server-authoritative.
             if (tacz$dataHolder.isBolting && tacz$dataHolder.boltTimestamp > 0) {
                 long originalTimestamp = tacz$dataHolder.boltTimestamp;
                 tacz$dataHolder.boltTimestamp = originalTimestamp - LivingEntityShoot.SYNC_GRACE_MS;
@@ -203,7 +208,7 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
                 }
             }
         }
-        return tacz$shoot.shoot(pitch, yaw, timestamp, chargeProgress);
+        return tacz$shoot.shoot(pitch, yaw, timestamp, chargeProgress, hasChargeContext);
     }
 
     @Override
@@ -262,7 +267,7 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
                     com.tacz.legacy.common.entity.shooter.TACZGunScriptAPI.Companion.create(self, tacz$dataHolder, mainHand, null, null);
             try {
                 tickHeatFunc.call(
-                        org.luaj.vm2.lib.jse.CoerceJavaToLua.coerce(api),
+                        com.tacz.legacy.common.resource.LuaSafeCoerce.coerce(api),
                         org.luaj.vm2.LuaValue.valueOf(heatTs)
                 );
                 return;
@@ -272,7 +277,8 @@ public abstract class LivingEntityMixin implements IGunOperator, KnockBackModifi
             }
         }
 
-        long now = System.currentTimeMillis();
+        // 审计 §16：heatTimestamp 是 tick 时基（serverNowMillis），墙钟差值≈1.79e12 会让热量每 tick 瞬冷。
+        long now = com.tacz.legacy.common.foundation.LegacyGunClock.INSTANCE.serverNowMillis(self.world);
         long elapsed = now - heatTs;
         boolean locked = iGun.isOverheatLocked(mainHand);
 

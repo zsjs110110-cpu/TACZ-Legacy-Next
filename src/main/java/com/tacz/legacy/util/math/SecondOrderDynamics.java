@@ -15,6 +15,7 @@ public class SecondOrderDynamics {
     private float py;
     private float pyd;
     private float px;
+    private long lastUpdateNanos;
 
     /**
      * @param f  Natural frequency
@@ -52,11 +53,22 @@ public class SecondOrderDynamics {
     }
 
     /**
-     * Convenience: update with a fixed dt matching upstream's ~6ms background thread
-     * but called at render frequency. Uses the upstream default 0.05 step.
+     * Convenience: update at render frequency using the real elapsed time since the
+     * previous call on this instance (SUP-08).
+     *
+     * 旧实现固定 dt=0.05，导致 60 FPS 下比真实时间快约 3 倍、144 FPS 下快约 7.2 倍；
+     * 这里改为按实例上一次更新的纳秒差计算，并钳位到 [1ms, 100ms]，
+     * 既保持与帧率无关，又避免暂停/切屏后的巨大跳跃。
      */
     public float update(float x) {
-        return update(x, 0.05f);
+        long now = System.nanoTime();
+        float dt = 1.0f / 60.0f;
+        if (lastUpdateNanos != 0L) {
+            dt = (now - lastUpdateNanos) / 1_000_000_000.0f;
+            dt = Math.max(0.001f, Math.min(0.1f, dt));
+        }
+        lastUpdateNanos = now;
+        return update(x, dt);
     }
 
     public float get() {

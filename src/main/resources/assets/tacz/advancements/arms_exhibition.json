@@ -1,0 +1,67 @@
+{
+  "parent": "tacz:root",
+  "display": {
+    "icon": {
+      "item": "tacz:gun_pegboard"
+    },
+    "title": {
+      "translate": "advancement.tacz.arms_exhibition.title"
+    },
+    "description": {
+      "translate": "advancement.tacz.arms_exhibition.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true
+  },
+  "criteria": {
+    "obtain": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:gun_pegboard"
+          }
+        ]
+      }
+    },
+    "obtain_glow_gun_pegboard": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:glow_gun_pegboard"
+          }
+        ]
+      }
+    },
+    "obtain_gun_display_case": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:gun_display_case"
+          }
+        ]
+      }
+    },
+    "obtain_statue": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:statue"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "obtain",
+      "obtain_glow_gun_pegboard",
+      "obtain_gun_display_case",
+      "obtain_statue"
+    ]
+  ]
+}

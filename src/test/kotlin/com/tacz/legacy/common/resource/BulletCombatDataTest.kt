@@ -51,6 +51,21 @@ class BulletCombatDataTest {
         assertEquals(0.0f, data.getProcessedSpeed(), 0.001f)
     }
 
+    // DATA-03：对齐上游 ModernKineticGunScriptAPI:149-151 的 (speed × GLOBAL / 20)
+
+    @Test
+    fun `toProcessedSpeed multiplies global modifier before dividing by 20`() {
+        assertEquals(10.0f, BulletCombatData.toProcessedSpeed(100.0f, 2.0f), 0.001f)
+        assertEquals(5.0f, BulletCombatData.toProcessedSpeed(100.0f, 1.0f), 0.001f)
+        assertEquals(1.0f, BulletCombatData.toProcessedSpeed(100.0f, 0.2f), 0.001f)
+    }
+
+    @Test
+    fun `toProcessedSpeed keeps positive floor`() {
+        assertEquals(0.1f, BulletCombatData.toProcessedSpeed(0.0f, 2.0f), 0.001f)
+        assertEquals(0.1f, BulletCombatData.toProcessedSpeed(-50.0f, 2.0f), 0.001f)
+    }
+
     @Test
     fun `getLifeTicks converts seconds to ticks`() {
         val data = makeBullet(lifeSecond = 10.0f)

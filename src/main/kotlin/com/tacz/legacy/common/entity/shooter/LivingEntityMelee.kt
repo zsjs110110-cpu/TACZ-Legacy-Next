@@ -3,6 +3,7 @@ package com.tacz.legacy.common.entity.shooter
 import com.tacz.legacy.api.event.GunMeleeEvent
 import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.attachment.AttachmentType
+import com.tacz.legacy.common.foundation.LegacyGunClock
 import com.tacz.legacy.common.network.TACZNetworkHandler
 import com.tacz.legacy.common.network.message.event.ServerMessageMelee
 import com.tacz.legacy.common.resource.GunDataAccessor
@@ -68,7 +69,7 @@ public class LivingEntityMelee(
 
         // 只有持枪且枪械数据可用时才进入前摇
         val held = data.heldGun() ?: return
-        data.meleeTimestamp = System.currentTimeMillis()
+        data.meleeTimestamp = LegacyGunClock.actionNowMillis(shooter.world)
 
         // 对齐上游 LivingEntityMelee#melee：
         // meleePrepTickCount = (int) Math.max(0, prepTime * 20)
@@ -103,6 +104,7 @@ public class LivingEntityMelee(
         val currentGunItem = data.currentGunItem?.get() ?: return 0
         val iGun = currentGunItem.item as? IGun ?: return 0
         val gunData = GunDataAccessor.getGunData(iGun.getGunId(currentGunItem)) ?: return -1
+        if (data.meleeTimestamp == -1L) return 0L
 
         val meleeData = gunData.meleeData ?: GunMeleeCombatData()
         val muzzleData = GunDataAccessor.getAttachmentMeleeData(
@@ -120,7 +122,8 @@ public class LivingEntityMelee(
             ?: meleeData.defaultMeleeData?.cooldown ?: 0f
 
         val totalCooldownTime = meleeData.cooldown + extraCooldown
-        var coolDown = (totalCooldownTime * 1000f).toLong() - (System.currentTimeMillis() - data.meleeTimestamp)
+        var coolDown = (totalCooldownTime * 1000f).toLong() -
+            (LegacyGunClock.actionNowMillis(shooter.world) - data.meleeTimestamp)
         // 给 5 ms 的窗口时间，以平衡延迟；减完后保证下限为 0
         coolDown -= 5L
         return if (coolDown < 0L) 0L else coolDown
@@ -193,6 +196,11 @@ public class LivingEntityMelee(
         val eyePos = Vec3d(shooter.posX, shooter.posY + shooter.eyeHeight, shooter.posZ)
         // 球心在玩家眼睛后方 distance 处（锥形判定原点）
         val centrePos = eyePos.subtract(eyeVec)
+
+        // EV-09：对齐上游 GunMeleeDebug.showRange——debug 开启时用火焰粒子画出攻击锥。
+        if (com.tacz.legacy.common.foundation.TaczDebugState.enabled) {
+            showMeleeRange(distance, centrePos, eyeVec, mData.rangeAngle)
+        }
 
         // 以玩家 boundingBox 向外扩展 distance 搜索候选实体
         val candidates = shooter.world.getEntitiesWithinAABBExcludingEntity(
@@ -268,6 +276,37 @@ public class LivingEntityMelee(
         // 玩家扣饱食度
         if (shooter is EntityPlayer) {
             shooter.addExhaustion(0.1f)
+        }
+    }
+
+    /**
+     * EV-09：上游 `GunMeleeDebug.showRange` 的 1.12 等价。
+     * 以 distance/2 为步长遍历眼睛周围 2×distance 立方体，落在攻击球壳（距离≥distance 且锥角内）的点生成 FLAME 粒子。
+     */
+    private fun showMeleeRange(distance: Float, centrePos: Vec3d, eyeVec: Vec3d, rangeAngle: Float) {
+        if (distance <= 0f) return
+        val eye = Vec3d(shooter.posX, shooter.posY + shooter.eyeHeight, shooter.posZ)
+        val half = distance / 2.0
+        val start = eye.subtract(half, half, half)
+        val steps = (distance * 2).toInt()
+        for (i in 0 until steps) {
+            for (j in 0 until steps) {
+                for (k in 0 until steps) {
+                    val tmp = start.add(i / 2.0, j / 2.0, k / 2.0)
+                    val targetVec = tmp.subtract(centrePos)
+                    val targetLength = targetVec.length()
+                    if (targetLength < distance) continue
+                    val degree = Math.toDegrees(
+                        Math.acos((targetVec.dotProduct(eyeVec) / (targetLength * distance)).coerceIn(-1.0, 1.0))
+                    )
+                    if (degree < rangeAngle / 2.0) {
+                        shooter.world.spawnParticle(
+                            net.minecraft.util.EnumParticleTypes.FLAME,
+                            tmp.x, tmp.y, tmp.z, 0.0, 0.0, 0.0,
+                        )
+                    }
+                }
+            }
         }
     }
 

@@ -35,6 +35,13 @@ class RuntimeBackedItemPresentationTest {
             Bootstrap.register()
             previousLocale = Locale.getDefault()
             Locale.setDefault(Locale.US)
+            // addInformation 走 LanguageMap（双端安全 I18n）；单测注入真实 en_us.lang 供断言。
+            val langStream = RuntimeBackedItemPresentationTest::class.java.getResourceAsStream("/assets/tacz/lang/en_us.lang")
+            if (langStream != null) {
+                net.minecraft.util.text.translation.LanguageMap.instance.languageList.putAll(
+                    net.minecraft.util.text.translation.LanguageMap.parseLangFile(langStream),
+                )
+            }
         }
 
         @JvmStatic
@@ -77,7 +84,7 @@ class RuntimeBackedItemPresentationTest {
             val attachmentStacks = NonNullList.create<ItemStack>()
             LegacyItems.ATTACHMENT.getSubItems(LegacyCreativeTabs.PARTS, attachmentStacks)
             val attachmentStack = attachmentStacks.first { LegacyItems.ATTACHMENT.getAttachmentId(it) == ResourceLocation("tacz", "scope_acog_ta31") }
-            assertEquals("§9TA31 2x ACOG", LegacyItems.ATTACHMENT.getItemStackDisplayName(attachmentStack))
+            assertEquals("§aTA31 2x ACOG", LegacyItems.ATTACHMENT.getItemStackDisplayName(attachmentStack))
 
             val blockStacks = NonNullList.create<ItemStack>()
             LegacyItems.GUN_SMITH_TABLE.getSubItems(LegacyCreativeTabs.DECORATION, blockStacks)

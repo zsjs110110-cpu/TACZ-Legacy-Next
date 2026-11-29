@@ -5,6 +5,7 @@ import com.tacz.legacy.client.model.IFunctionalRenderer;
 import com.tacz.legacy.client.model.bedrock.BedrockModel;
 import com.tacz.legacy.client.model.papi.PapiManager;
 import com.tacz.legacy.client.resource.pojo.display.gun.Align;
+import com.tacz.legacy.client.resource.pojo.display.gun.RangefinderManager;
 import com.tacz.legacy.client.resource.pojo.display.gun.TextShow;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -39,7 +40,23 @@ public class TextShowRender implements IFunctionalRenderer {
 
     @Override
     public void render(int light) {
-        String text = PapiManager.getTextShow(textShow.getTextKey(), gunStack);
+        // CL21：上游 TextShowRender 只在第一人称手持上下文绘制，第三人称/掉落/展示不显示模型文字。
+        // 1.12 目标字节码是 Java 8，不能用模式匹配 instanceof。
+        // CL01：瞄准镜等附件模型同样属于第一人称手持上下文（上游 transformType.firstPerson()），
+        // 不能因为模型类型不是 BedrockGunModel 就一律判定为非第一人称，否则配件 text_show 全被吞。
+        boolean firstPersonHand = isFirstPersonHandContext();
+        logFocusedSmokeTextShow(firstPersonHand);
+        if (!firstPersonHand) {
+            return;
+        }
+        String text;
+        try {
+            // CL01：%rangefinder% 需要当前 text_show 的配置；只在此次求值期间生效。
+            RangefinderManager.setCurrentConfig(textShow.getRangefinder());
+            text = PapiManager.getTextShow(textShow.getTextKey(), gunStack);
+        } finally {
+            RangefinderManager.clearCurrentConfig();
+        }
         if (StringUtils.isBlank(text)) {
             return;
         }
@@ -102,5 +119,33 @@ public class TextShowRender implements IFunctionalRenderer {
 
             GlStateManager.popMatrix();
         });
+    }
+
+    private boolean isFirstPersonHandContext() {
+        if (bedrockModel instanceof com.tacz.legacy.client.model.BedrockGunModel) {
+            return ((com.tacz.legacy.client.model.BedrockGunModel) bedrockModel).isFirstPersonHand();
+        }
+        return BeamRenderer.getRenderContext().isFirstPerson();
+    }
+
+    private static final java.util.Set<String> LOGGED_FOCUSED_SMOKE_TEXT_KEYS = new java.util.HashSet<>();
+
+    private void logFocusedSmokeTextShow(boolean firstPersonHand) {
+        if (!Boolean.parseBoolean(System.getProperty("tacz.focusedSmoke", "false"))) {
+            return;
+        }
+        String context = firstPersonHand ? "first_person" : "non_first_person";
+        String key = context + '|' + textShow.getTextKey();
+        if (!LOGGED_FOCUSED_SMOKE_TEXT_KEYS.add(key)) {
+            return;
+        }
+        com.tacz.legacy.TACZLegacy.logger.info(
+                "[FocusedSmoke] TEXT_SHOW context={} key={} scale={} align={} color=#{}",
+                context,
+                textShow.getTextKey(),
+                textShow.getScale(),
+                textShow.getAlign(),
+                String.format("%06X", textShow.getColorInt() & 0xFFFFFF)
+        );
     }
 }

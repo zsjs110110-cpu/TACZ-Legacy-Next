@@ -88,8 +88,69 @@ class GunDisplayParsingTest {
         val display = gson.fromJson(json, GunDisplay::class.java)
         assertNotNull(display.sounds)
         assertEquals(2, display.sounds!!.size)
-        assertEquals(ResourceLocation("tacz", "gun/sound/test_shoot"), display.sounds!!["shoot"])
-        assertEquals(ResourceLocation("tacz", "gun/sound/test_reload"), display.sounds!!["reload_norm"])
+        assertEquals(ResourceLocation("tacz", "gun/sound/test_shoot"), display.sounds!!["shoot"]?.sound)
+        assertEquals(ResourceLocation("tacz", "gun/sound/test_reload"), display.sounds!!["reload_norm"]?.sound)
+        // 旧字符串形式不配置任何覆盖值
+        assertEquals(false, display.sounds!!["shoot"]?.hasVolume())
+        assertEquals(false, display.sounds!!["shoot"]?.hasPitch())
+    }
+
+    @Test
+    fun `parse gun display with object-form sounds SoundData`() {
+        val json = """
+        {
+          "model": "tacz:gun/model/test_geo",
+          "texture": "tacz:gun/uv/test",
+          "sounds": {
+            "shoot": {"id": "tacz:gun/sound/test_shoot", "volume": 1.5, "pitch": 0.9,
+                       "volume_random_range": 0.2, "pitch_random_range": 0.05},
+            "melee_stock": {"id": "tacz:gun/sound/test_melee"}
+          }
+        }
+        """.trimIndent()
+
+        val display = gson.fromJson(json, GunDisplay::class.java)
+        assertNotNull(display.sounds)
+        val shoot = display.sounds!!["shoot"]
+        assertNotNull(shoot)
+        assertEquals(ResourceLocation("tacz", "gun/sound/test_shoot"), shoot!!.sound)
+        assertEquals(1.5f, shoot.volume)
+        assertEquals(0.9f, shoot.pitch)
+        assertEquals(0.2f, shoot.volumeRandomRange)
+        assertEquals(0.05f, shoot.pitchRandomRange)
+        assertTrue(shoot.hasVolume())
+        assertTrue(shoot.hasPitch())
+        assertTrue(shoot.hasVolumeRandomRange())
+        assertTrue(shoot.hasPitchRandomRange())
+        // 对象形式只写 id，其余为默认
+        val melee = display.sounds!!["melee_stock"]!!
+        assertEquals(ResourceLocation("tacz", "gun/sound/test_melee"), melee.sound)
+        assertFalse(melee.hasVolume())
+        assertFalse(melee.hasPitch())
+        assertFalse(melee.hasVolumeRandomRange())
+        assertFalse(melee.hasPitchRandomRange())
+    }
+
+    @Test
+    fun `object-form sounds reject invalid volume pitch and ranges`() {
+        val bad = listOf(
+            """{"id": "tacz:x", "volume": -0.1}""",
+            """{"id": "tacz:x", "pitch": 0}""",
+            """{"id": "tacz:x", "pitch": -1}""",
+            """{"id": "tacz:x", "volume_random_range": -0.5}""",
+            """{"id": "tacz:x", "pitch_random_range": -0.5}""",
+            """{"volume": 1.0}""",
+            """["tacz:x"]""",
+            """42""",
+        )
+        for (entry in bad) {
+            try {
+                gson.fromJson("""{"sounds": {"k": $entry}}""", GunDisplay::class.java)
+                fail("expected JsonParseException for sounds entry: $entry")
+            } catch (expected: com.google.gson.JsonParseException) {
+                // 上游语义：坏条目让整份解析失败，由调用侧降级（parseGunDisplayKeyWise）
+            }
+        }
     }
 
     @Test
@@ -196,6 +257,32 @@ class GunDisplayParsingTest {
         assertEquals("campfire_signal_smoke", display.gunAmmo!!.particle!!.name)
         assertEquals(50, display.gunAmmo!!.particle!!.lifeTime)
         assertEquals(5, display.gunAmmo!!.particle!!.count)
+    }
+
+    @Test
+    fun `parse gun level shell model and texture override`() {
+        // CL11：枪级抛壳模型/贴图（上游 ShellEjection model/texture），缺省应为 null 走弹药级回退。
+        val json = """
+        {
+          "model": "tacz:gun/ak47_geo",
+          "texture": "tacz:gun/ak47",
+          "shell": {
+            "model": "tacz:ammo/shell_762",
+            "texture": "tacz:ammo/shell_762",
+            "living_time": 1.5
+          }
+        }
+        """.trimIndent()
+        val display = gson.fromJson(json, GunDisplay::class.java)
+        assertNotNull(display.shellEjection)
+        assertEquals(ResourceLocation("tacz", "ammo/shell_762"), display.shellEjection!!.modelLocation)
+        assertEquals(ResourceLocation("tacz", "ammo/shell_762"), display.shellEjection!!.modelTexture)
+        assertEquals(1.5f, display.shellEjection!!.livingTime, 0.001f)
+
+        val fallback = gson.fromJson("""{"shell": {"living_time": 1.0}}""".trimIndent(), GunDisplay::class.java)
+        assertNotNull(fallback.shellEjection)
+        assertNull(fallback.shellEjection!!.modelLocation)
+        assertNull(fallback.shellEjection!!.modelTexture)
     }
 
     @Test

@@ -157,30 +157,69 @@ public final class GltfAnimationParser {
 
     private static float[] readAccessorFloats(JsonArray accessorsArray, JsonArray bufferViewsArray, List<byte[]> buffers, int accessorIndex) {
         JsonObject accessorObject = accessorsArray.get(accessorIndex).getAsJsonObject();
-        if (accessorObject.has("sparse")) {
-            throw new IllegalArgumentException("Sparse glTF animation accessors are not supported yet");
-        }
         int componentType = accessorObject.get("componentType").getAsInt();
         if (componentType != GL_FLOAT) {
             throw new IllegalArgumentException("Unsupported glTF animation component type: " + componentType);
         }
         int count = accessorObject.get("count").getAsInt();
-        int componentCount = componentCount(optionalString(accessorObject, "type", "SCALAR"));
-        if (!accessorObject.has("bufferView")) {
-            return new float[count * componentCount];
+        if (count < 0) {
+            throw new IllegalArgumentException("glTF accessor count must be >= 0");
         }
+        int componentCount = componentCount(optionalString(accessorObject, "type", "SCALAR"));
+        float[] result;
+        if (!accessorObject.has("bufferView")) {
+            result = new float[count * componentCount];
+        } else {
+            result = readViewFloats(
+                    bufferViewsArray,
+                    buffers,
+                    accessorObject.get("bufferView").getAsInt(),
+                    optionalInt(accessorObject, "byteOffset", 0),
+                    count,
+                    componentCount);
+        }
+        // GLTF-01：sparse 覆盖（上游 AccessorSparseUtils 等价）——先 dense/零基底，再按索引替换。
+        JsonElement sparseElement = accessorObject.get("sparse");
+        if (sparseElement != null && sparseElement.isJsonObject()) {
+            applySparse(sparseElement.getAsJsonObject(), bufferViewsArray, buffers, result, count, componentCount);
+        }
+        return result;
+    }
 
-        JsonObject bufferViewObject = bufferViewsArray.get(accessorObject.get("bufferView").getAsInt()).getAsJsonObject();
+    /** 按 bufferView + accessor byteOffset 读 count 个 float 分量，并做 GLTF-02 边界校验。 */
+    private static float[] readViewFloats(JsonArray bufferViewsArray, List<byte[]> buffers,
+                                          int viewIndex, int accessorOffset, int count, int componentCount) {
+        if (viewIndex < 0 || viewIndex >= bufferViewsArray.size()) {
+            throw new IllegalArgumentException("glTF accessor references missing bufferView: " + viewIndex);
+        }
+        JsonObject bufferViewObject = bufferViewsArray.get(viewIndex).getAsJsonObject();
         int bufferIndex = bufferViewObject.get("buffer").getAsInt();
+        if (bufferIndex < 0 || bufferIndex >= buffers.size()) {
+            throw new IllegalArgumentException("glTF bufferView references missing buffer: " + bufferIndex);
+        }
         byte[] buffer = buffers.get(bufferIndex);
-        int accessorOffset = optionalInt(accessorObject, "byteOffset", 0);
         int bufferViewOffset = optionalInt(bufferViewObject, "byteOffset", 0);
-        int stride = optionalInt(bufferViewObject, "byteStride", componentCount * 4);
         int elementSize = componentCount * 4;
+        int stride = optionalInt(bufferViewObject, "byteStride", elementSize);
         if (stride < elementSize) {
             stride = elementSize;
         }
-
+        if (accessorOffset < 0) {
+            throw new IllegalArgumentException("glTF accessor byteOffset must be >= 0");
+        }
+        long lastEnd = (long) bufferViewOffset + accessorOffset + (long) (count - 1) * stride + elementSize;
+        if (count > 0) {
+            requireRange(bufferViewOffset + accessorOffset, 0, buffer.length, "glTF bufferView accessor range");
+            if (lastEnd > buffer.length) {
+                throw new IllegalArgumentException("glTF accessor reads past buffer end");
+            }
+            if (bufferViewObject.has("byteLength")) {
+                int viewLength = bufferViewObject.get("byteLength").getAsInt();
+                if (accessorOffset < 0 || (long) accessorOffset + (long) (count - 1) * stride + elementSize > viewLength) {
+                    throw new IllegalArgumentException("glTF accessor reads past bufferView byteLength");
+                }
+            }
+        }
         ByteBuffer byteBuffer = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
         float[] result = new float[count * componentCount];
         for (int elementIndex = 0; elementIndex < count; elementIndex++) {
@@ -190,6 +229,102 @@ public final class GltfAnimationParser {
             }
         }
         return result;
+    }
+
+    private static void applySparse(JsonObject sparse, JsonArray bufferViewsArray, List<byte[]> buffers,
+                                    float[] result, int count, int componentCount) {
+        int sparseCount = optionalInt(sparse, "count", 0);
+        if (sparseCount < 0 || sparseCount > count) {
+            throw new IllegalArgumentException("glTF sparse count out of range");
+        }
+        if (sparseCount == 0) {
+            return;
+        }
+        JsonElement indicesElement = sparse.get("indices");
+        JsonElement valuesElement = sparse.get("values");
+        if (indicesElement == null || !indicesElement.isJsonObject()
+                || valuesElement == null || !valuesElement.isJsonObject()) {
+            throw new IllegalArgumentException("glTF sparse accessor missing indices/values");
+        }
+        JsonObject indicesObject = indicesElement.getAsJsonObject();
+        JsonObject valuesObject = valuesElement.getAsJsonObject();
+        int indicesType = indicesObject.get("componentType").getAsInt();
+        int indexSize;
+        switch (indicesType) {
+            case 5121: // UNSIGNED_BYTE
+                indexSize = 1;
+                break;
+            case 5123: // UNSIGNED_SHORT
+                indexSize = 2;
+                break;
+            case 5125: // UNSIGNED_INT
+                indexSize = 4;
+                break;
+            default:
+                throw new IllegalArgumentException("Unsupported glTF sparse index component type: " + indicesType);
+        }
+        int indicesView = indicesObject.get("bufferView").getAsInt();
+        int indicesOffset = optionalInt(indicesObject, "byteOffset", 0);
+        int valuesView = valuesObject.get("bufferView").getAsInt();
+        int valuesOffset = optionalInt(valuesObject, "byteOffset", 0);
+        long[] indices = readSparseIndices(bufferViewsArray, buffers, indicesView, indicesOffset, sparseCount, indexSize);
+        float[] sparseValues = readViewFloats(bufferViewsArray, buffers, valuesView, valuesOffset, sparseCount, componentCount);
+        for (int i = 0; i < sparseCount; i++) {
+            long index = indices[i];
+            if (index < 0 || index >= count) {
+                throw new IllegalArgumentException("glTF sparse index out of range: " + index);
+            }
+            System.arraycopy(sparseValues, i * componentCount, result, (int) index * componentCount, componentCount);
+        }
+    }
+
+    private static long[] readSparseIndices(JsonArray bufferViewsArray, List<byte[]> buffers,
+                                            int viewIndex, int offset, int count, int indexSize) {
+        if (viewIndex < 0 || viewIndex >= bufferViewsArray.size()) {
+            throw new IllegalArgumentException("glTF sparse data references missing bufferView: " + viewIndex);
+        }
+        JsonObject view = bufferViewsArray.get(viewIndex).getAsJsonObject();
+        int bufferIndex = view.get("buffer").getAsInt();
+        if (bufferIndex < 0 || bufferIndex >= buffers.size()) {
+            throw new IllegalArgumentException("glTF sparse bufferView references missing buffer: " + bufferIndex);
+        }
+        byte[] buffer = buffers.get(bufferIndex);
+        int viewOffset = optionalInt(view, "byteOffset", 0);
+        if (offset < 0) {
+            throw new IllegalArgumentException("glTF sparse byteOffset must be >= 0");
+        }
+        int length = count * indexSize;
+        requireRange(viewOffset + offset, length, buffer.length, "glTF sparse index range");
+        if (view.has("byteLength")) {
+            int viewLength = view.get("byteLength").getAsInt();
+            if (offset + length > viewLength) {
+                throw new IllegalArgumentException("glTF sparse indices read past bufferView byteLength");
+            }
+        }
+        ByteBuffer bytes = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
+        long[] indices = new long[count];
+        int base = viewOffset + offset;
+        for (int i = 0; i < count; i++) {
+            int elementBase = base + i * indexSize;
+            switch (indexSize) {
+                case 1:
+                    indices[i] = bytes.get(elementBase) & 0xFFL;
+                    break;
+                case 2:
+                    indices[i] = bytes.getShort(elementBase) & 0xFFFFL;
+                    break;
+                default:
+                    indices[i] = bytes.getInt(elementBase) & 0xFFFFFFFFL;
+                    break;
+            }
+        }
+        return indices;
+    }
+
+    private static void requireRange(int start, int length, int limit, String what) {
+        if (start < 0 || length < 0 || (long) start + length > limit) {
+            throw new IllegalArgumentException(what + " out of bounds");
+        }
     }
 
     private static JsonArray getArray(JsonObject object, String key) {

@@ -1,0 +1,8 @@
+{
+  "parent": "block/block",
+  "textures": {
+    "1": "tacz:block/display_case_all",
+    "particle": "minecraft:blocks/iron_block"
+  },
+  "elements": []
+}

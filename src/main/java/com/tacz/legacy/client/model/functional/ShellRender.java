@@ -7,6 +7,7 @@ import com.tacz.legacy.client.model.BedrockGunModel;
 import com.tacz.legacy.client.model.IFunctionalRenderer;
 import com.tacz.legacy.client.resource.TACZClientAssetManager;
 import com.tacz.legacy.client.resource.pojo.display.gun.ShellEjection;
+import com.tacz.legacy.common.foundation.LegacyGunClock;
 import com.tacz.legacy.common.resource.GunCombatData;
 import com.tacz.legacy.common.resource.GunDataAccessor;
 import net.minecraft.client.Minecraft;
@@ -45,7 +46,9 @@ public class ShellRender implements IFunctionalRenderer {
         double yRandom = Math.random() * randomVelocity.y();
         double zRandom = Math.random() * randomVelocity.z();
         Vector3f randomOffset = new Vector3f((float) xRandom, (float) yRandom, (float) zRandom);
-        shellQueue.offerLast(new Data(System.currentTimeMillis(), randomOffset));
+        // CL09：弹壳用暂停感知的 GunClock（wall clock 在单机暂停时继续推进，恢复后弹壳
+        // 已飞行/过期——与上游 GunTime 语义对齐）；epoch 用于跨世界/重连残留失效。
+        shellQueue.offerLast(new Data(LegacyGunClock.clientNowMillis(), LegacyGunClock.currentEpoch(), randomOffset));
     }
 
     public int getActiveShellCount() {
@@ -55,6 +58,10 @@ public class ShellRender implements IFunctionalRenderer {
     @Override
     public void render(int light) {
         if (!isSelf) {
+            return;
+        }
+        // COMP-09：光影阴影 pass 中不绘制抛壳（实测 KUDA 下本方法会在 2048x2048 阴影 FBO 被回调）
+        if (com.tacz.legacy.client.render.ShadowPassGuard.isShadowPass()) {
             return;
         }
         ItemStack currentGunItem = bedrockGunModel.getCurrentGunItem();
@@ -72,7 +79,13 @@ public class ShellRender implements IFunctionalRenderer {
             shellQueue.clear();
             return;
         }
-        TACZClientAssetManager.ShellRenderAsset shellAsset = TACZClientAssetManager.INSTANCE.getAmmoShellRenderAsset(gunData.getAmmoId());
+        // CL11/API-07：枪级抛壳模型优先（上游 ShellRender L57-66），缺省回退弹药级壳模型。
+        // 传入当前物品栈，使物品级 GunDisplayId 覆盖同时作用于抛壳模型/贴图。
+        TACZClientAssetManager.ShellRenderAsset shellAsset =
+                TACZClientAssetManager.INSTANCE.getGunShellRenderAssetForGun(gunId, currentGunItem);
+        if (shellAsset == null) {
+            shellAsset = TACZClientAssetManager.INSTANCE.getAmmoShellRenderAsset(gunData.getAmmoId());
+        }
         if (shellAsset == null) {
             return;
         }
@@ -92,7 +105,7 @@ public class ShellRender implements IFunctionalRenderer {
         Minecraft.getMinecraft().getTextureManager().bindTexture(shellAsset.getTextureLocation());
         try {
             for (Data data : shellQueue) {
-                renderSingleShell(gunId, shellAsset.getModel(), shellEjection, data, lifeTime);
+                renderSingleShell(gunId, shellAsset, shellEjection, data, lifeTime);
             }
         } finally {
             ResourceLocation activeGunTexture = bedrockGunModel.getActiveGunTexture();
@@ -102,12 +115,14 @@ public class ShellRender implements IFunctionalRenderer {
         }
     }
 
-    private void renderSingleShell(ResourceLocation gunId, BedrockAmmoModel shellModel, ShellEjection shellEjection, Data data, long lifeTime) {
+    private void renderSingleShell(ResourceLocation gunId, TACZClientAssetManager.ShellRenderAsset shellAsset,
+                                   ShellEjection shellEjection, Data data, long lifeTime) {
         if (data.modelView == null) {
             return;
         }
 
-        double elapsedSeconds = (System.currentTimeMillis() - data.timeStamp) / 1000.0;
+        // CL09：同上，elapsed 用 GunClock（暂停时弹壳悬停，恢复后衔接）
+        double elapsedSeconds = (LegacyGunClock.clientNowMillis() - data.timeStamp) / 1000.0;
         Vector3f initialVelocity = shellEjection.getInitialVelocity();
         Vector3f acceleration = shellEjection.getAcceleration();
         Vector3f angularVelocity = shellEjection.getAngularVelocity();
@@ -129,8 +144,8 @@ public class ShellRender implements IFunctionalRenderer {
             GlStateManager.rotate((float) -yw, 0.0f, 1.0f, 0.0f);
             GlStateManager.rotate((float) zw, 0.0f, 0.0f, 1.0f);
             GlStateManager.translate(0.0f, -1.5f, 0.0f);
-            shellModel.render();
-            logFocusedSmokeVisible(gunId, data, shellEjection, lifeTime);
+            shellAsset.getModel().render();
+            logFocusedSmokeVisible(gunId, data, shellEjection, lifeTime, shellAsset);
         } finally {
             GlStateManager.popMatrix();
         }
@@ -141,12 +156,19 @@ public class ShellRender implements IFunctionalRenderer {
             shellQueue.clear();
             return;
         }
+        // CL09：epoch 失效——旧世界/重连前入队的弹壳整体清理（时间戳属于旧时基，恢复后
+        // elapsed 为负会让弹壳倒飞回枪膛）。
+        long currentEpoch = LegacyGunClock.currentEpoch();
         while (!shellQueue.isEmpty()) {
             Data data = shellQueue.peekFirst();
             if (data == null) {
                 return;
             }
-            if ((System.currentTimeMillis() - data.timeStamp) <= lifeTime) {
+            if (data.epoch != currentEpoch) {
+                shellQueue.pollFirst();
+                continue;
+            }
+            if ((LegacyGunClock.clientNowMillis() - data.timeStamp) <= lifeTime) {
                 return;
             }
             shellQueue.pollFirst();
@@ -168,23 +190,31 @@ public class ShellRender implements IFunctionalRenderer {
         GL11.glLoadMatrix(buffer);
     }
 
-    private void logFocusedSmokeVisible(ResourceLocation gunId, Data data, ShellEjection shellEjection, long lifeTime) {
+    private void logFocusedSmokeVisible(ResourceLocation gunId, Data data, ShellEjection shellEjection, long lifeTime,
+                                        TACZClientAssetManager.ShellRenderAsset shellAsset) {
         if (!isFocusedSmokeEnabled() || data.focusedSmokeVisibleLogged) {
             return;
         }
         data.focusedSmokeVisibleLogged = true;
         TACZLegacy.logger.info(
-                "[FocusedSmoke] SHELL_VISIBLE gun={} slot={} active={} ageMs={} lifetimeMs={} initialVelocity={} randomVelocity={} acceleration={} angularVelocity={}",
+                "[FocusedSmoke] SHELL_VISIBLE gun={} slot={} active={} ageMs={} lifetimeMs={} shellTexture={} source={} initialVelocity={} randomVelocity={} acceleration={} angularVelocity={}",
                 gunId,
                 slotIndex,
                 shellQueue.size(),
-                Math.max(System.currentTimeMillis() - data.timeStamp, 0L),
+                Math.max(LegacyGunClock.clientNowMillis() - data.timeStamp, 0L),
                 lifeTime,
+                shellAsset.getTextureLocation(),
+                gunShellAssetSource(gunId),
                 formatVector(shellEjection.getInitialVelocity()),
                 formatVector(shellEjection.getRandomVelocity()),
                 formatVector(shellEjection.getAcceleration()),
                 formatVector(shellEjection.getAngularVelocity())
         );
+    }
+
+    /** CL11：记录壳资产来自枪级 display 还是弹药级回退，便于 A/B 证据。 */
+    private String gunShellAssetSource(ResourceLocation gunId) {
+        return TACZClientAssetManager.INSTANCE.getGunShellRenderAssetForGun(gunId, null) != null ? "gun-display" : "ammo-fallback";
     }
 
     private static String formatVector(Vector3f vector) {
@@ -197,12 +227,14 @@ public class ShellRender implements IFunctionalRenderer {
 
     private static final class Data {
         private final long timeStamp;
+        private final long epoch;
         private final Vector3f randomOffset;
         private @Nullable Matrix4f modelView;
         private boolean focusedSmokeVisibleLogged = false;
 
-        private Data(long timeStamp, Vector3f randomOffset) {
+        private Data(long timeStamp, long epoch, Vector3f randomOffset) {
             this.timeStamp = timeStamp;
+            this.epoch = epoch;
             this.randomOffset = randomOffset;
         }
     }

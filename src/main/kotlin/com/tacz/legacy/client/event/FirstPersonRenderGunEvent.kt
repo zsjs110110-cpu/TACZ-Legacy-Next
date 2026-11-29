@@ -18,12 +18,12 @@ import com.tacz.legacy.client.model.bedrock.BedrockPart
 import com.tacz.legacy.client.model.functional.BeamRenderer
 import com.tacz.legacy.client.model.functional.MuzzleFlashRender
 import com.tacz.legacy.client.model.functional.ShellRender
+import com.tacz.legacy.client.particle.LegacyMuzzleParticles
 import com.tacz.legacy.client.renderer.bloom.TACZBloomBridge
 import com.tacz.legacy.client.resource.GunDisplayInstance
 import com.tacz.legacy.client.resource.TACZClientAssetManager
 import com.tacz.legacy.client.resource.index.ClientAttachmentIndex
-import com.tacz.legacy.common.resource.TACZGunPackPresentation
-import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
+import com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport
 import com.tacz.legacy.common.resource.TACZMissingIdReporter
 import com.tacz.legacy.util.math.Easing
 import com.tacz.legacy.util.math.MathUtil
@@ -85,6 +85,8 @@ internal object FirstPersonRenderGunEvent {
         val path: List<BedrockPart>?,
         val viewIndex: Int,
         val transitionKey: String?,
+        /** CL02：瞄具 idle_scope_height_adjust / 16（上游 L220 语义；无瞄具时 0）。 */
+        val scopeIdleHeightAdjust: Float = 0f,
     )
 
     private val tracerDebugEnabled: Boolean
@@ -105,6 +107,10 @@ internal object FirstPersonRenderGunEvent {
     private var cachedMuzzleCameraYaw: Float? = null
     private var cachedMuzzleFrameId: Long? = null
     private var cachedMuzzleGunId: ResourceLocation? = null
+    // CL06：动画 particle_effects locator 骨骼的视空间偏移（上一渲染帧缓存，枪种校验 + 2 帧有效）。
+    private var cachedParticleLocatorOffsets: Map<String, Vector3f> = emptyMap()
+    private var cachedParticleLocatorFrameId: Long = -1L
+    private var cachedParticleLocatorGunId: ResourceLocation? = null
     private var lastCameraAnimationLoggedShootTimestamp: Long = Long.MIN_VALUE
     private var renderFrameId: Long = 0L
     private var preparedRenderContext: PreparedFirstPersonRenderContext? = null
@@ -154,7 +160,7 @@ internal object FirstPersonRenderGunEvent {
      */
     @JvmStatic
     fun onShoot() {
-        shootTimeStamp = System.currentTimeMillis()
+        shootTimeStamp = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         MuzzleFlashRender.onShoot()
     }
 
@@ -178,6 +184,20 @@ internal object FirstPersonRenderGunEvent {
 
     @JvmStatic
     internal fun getCachedMuzzleGunId(): ResourceLocation? = cachedMuzzleGunId
+
+    /**
+     * CL06：取某 locator 骨骼在上一渲染帧的视空间偏移（x 右 / y 上 / -z 前）。
+     * 枪种不一致或缓存超过 2 帧时返回 null，由调用方回退枪口。
+     */
+    internal fun getCachedParticleLocatorOffset(gunId: ResourceLocation?, locator: String): Vector3f? {
+        if (gunId == null || locator.isEmpty() || cachedParticleLocatorGunId != gunId) {
+            return null
+        }
+        if (cachedParticleLocatorFrameId < 0 || renderFrameId - cachedParticleLocatorFrameId > 2) {
+            return null
+        }
+        return cachedParticleLocatorOffsets[locator]?.let(::Vector3f)
+    }
 
     @SubscribeEvent
     @JvmStatic
@@ -214,7 +234,7 @@ internal object FirstPersonRenderGunEvent {
      */
     private fun applyShootSwayAndRotation(model: BedrockGunModel, aimingProgress: Float) {
         val rootNode = model.rootNode ?: return
-        var progress = 1f - (System.currentTimeMillis() - shootTimeStamp) / (SHOOT_ANIMATION_TIME * 1000f)
+        var progress = 1f - (com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - shootTimeStamp) / (SHOOT_ANIMATION_TIME * 1000f)
         if (progress < 0f) progress = 0f
         progress = Easing.easeOutCubic(progress.toDouble()).toFloat()
         rootNode.offsetX += shootXSwayNoise.value / 16f * progress * (1f - aimingProgress)
@@ -231,7 +251,7 @@ internal object FirstPersonRenderGunEvent {
      */
     private fun applyJumpingSway(model: BedrockGunModel, partialTicks: Float) {
         if (jumpingTimeStamp == -1L) {
-            jumpingTimeStamp = System.currentTimeMillis()
+            jumpingTimeStamp = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         }
         val player = Minecraft.getMinecraft().player
         if (player != null) {
@@ -243,7 +263,7 @@ internal object FirstPersonRenderGunEvent {
                     if (jumpingSwayProgress > 1f) jumpingSwayProgress = 1f
                     lastOnGround = true
                 } else {
-                    jumpingSwayProgress -= (System.currentTimeMillis() - jumpingTimeStamp) / (LANDING_SWAY_TIME * 1000f)
+                    jumpingSwayProgress -= (com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - jumpingTimeStamp) / (LANDING_SWAY_TIME * 1000f)
                     if (jumpingSwayProgress < 0f) jumpingSwayProgress = 0f
                 }
             } else {
@@ -253,12 +273,12 @@ internal object FirstPersonRenderGunEvent {
                     if (jumpingSwayProgress > 1f) jumpingSwayProgress = 1f
                     lastOnGround = false
                 } else {
-                    jumpingSwayProgress -= (System.currentTimeMillis() - jumpingTimeStamp) / (JUMPING_SWAY_TIME * 1000f)
+                    jumpingSwayProgress -= (com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - jumpingTimeStamp) / (JUMPING_SWAY_TIME * 1000f)
                     if (jumpingSwayProgress < 0f) jumpingSwayProgress = 0f
                 }
             }
         }
-        jumpingTimeStamp = System.currentTimeMillis()
+        jumpingTimeStamp = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         val ySway = jumpingDynamics.update(JUMPING_Y_SWAY * jumpingSwayProgress)
         val rootNode = model.rootNode
         if (rootNode != null) {
@@ -424,8 +444,8 @@ internal object FirstPersonRenderGunEvent {
         }
         val gunId = iGun.getGunId(stack)
 
-        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
-        val displayId = TACZGunPackPresentation.resolveGunDisplayId(snapshot, gunId)
+        // API-07：优先使用物品 NBT 的 GunDisplayId 覆盖，未覆盖/非法/未加载时回退枪械默认 display。
+        val displayId = LegacyRuntimeTooltipSupport.resolveGunDisplayId(stack, iGun)
             ?: run {
                 // D-5：第一人称渲染是最容易表现为"手里什么都没有"的路径，缺 ID 必须留痕
                 TACZMissingIdReporter.report("gun display", gunId, "first person render")
@@ -442,7 +462,7 @@ internal object FirstPersonRenderGunEvent {
         val registeredTexture: ResourceLocation = TACZClientAssetManager.getTextureLocation(textureLoc) ?: return null
 
         val sm: LuaAnimationStateMachine<GunAnimationStateContext>? = displayInstance.animationStateMachine
-        val now = System.currentTimeMillis()
+        val now = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
 
         if (sm != lastStateMachine) {
             lastStateMachine = sm
@@ -457,6 +477,15 @@ internal object FirstPersonRenderGunEvent {
                 logFocusedSmokeExitingFirstPersonUpdate(gunId, sm.exitingTime - now)
             }
             sm.update()
+            // CL06：把动画里声明的 locator 骨骼预注册到模型，渲染时逐帧缓存其视空间位置。
+            model.cacheParticleLocatorPaths(sm.animationController.collectParticleLocators())
+            // CL06：排空本帧动画 particle_effects 关键帧请求并生成世界粒子（按 locator 定位）
+            val pendingEffects = sm.consumePendingParticles()
+            for (effectData in pendingEffects) {
+                com.tacz.legacy.client.particle.LegacyMuzzleParticles.spawnAnimationEffect(
+                    player, stack, effectData.effect, effectData.locator,
+                )
+            }
         }
 
         val refitScreenOpeningProgress = refitOpeningDynamics.update(RefitTransform.getOpeningProgress())
@@ -490,6 +519,16 @@ internal object FirstPersonRenderGunEvent {
         val model = prepared.model
         val gunId = prepared.gunId
         val partialTicks = prepared.partialTicks
+        // Upstream captures the hand-pass base before any gun positioning/animation.
+        // Remove that base before measuring local emitter size (not the FOV-mapped world basis).
+        val renewBasePoseInv = if (com.tacz.legacy.client.model.functional.MuzzleFlashRender.hasRecentShot(player) || LegacyMuzzleParticles.hasPendingFirstPersonSmoke(player)) run {
+            muzzleMatrixBuffer.clear()
+            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, muzzleMatrixBuffer)
+            muzzleMatrixBuffer.rewind()
+            Matrix4f().set(muzzleMatrixBuffer).takeIf {
+                com.tacz.legacy.client.particle.RenewMuzzleTransform.usable(it)
+            }?.invert()
+        } else null
 
         GlStateManager.pushMatrix()
         val xBob = player.prevRenderArmPitch + (player.renderArmPitch - player.prevRenderArmPitch) * partialTicks
@@ -517,6 +556,7 @@ internal object FirstPersonRenderGunEvent {
             )
         }
 
+        val previousRenewBasePoseInv = com.tacz.legacy.client.model.functional.RenewFlashRenderer.setBasePoseInverse(renewBasePoseInv)
         try {
             GlStateManager.translate(0.0f, 1.5f, 0.0f)
             GlStateManager.rotate(180.0f, 0.0f, 0.0f, 1.0f)
@@ -526,6 +566,7 @@ internal object FirstPersonRenderGunEvent {
                 gunId,
                 prepared.aimingProgress,
                 prepared.refitScreenOpeningProgress,
+                prepared.displayInstance,
             )
             applyAnimationConstraintTransform(model, prepared.aimingProgress * (1.0f - prepared.refitScreenOpeningProgress))
 
@@ -540,6 +581,7 @@ internal object FirstPersonRenderGunEvent {
                     MuzzleFlashRender.isSelf = true
                     ShellRender.isSelf = true
                     val gunDisplay = TACZClientAssetManager.getGunDisplay(prepared.displayId)
+                    // S4.4：RENEW 类型改走粒子式枪口焰（LegacyMuzzleParticles），跳过旧四边形火光
                     muzzleFlashRender.setActiveMuzzleFlash(gunDisplay?.getMuzzleFlash())
                 }
             }
@@ -563,6 +605,13 @@ internal object FirstPersonRenderGunEvent {
                 GlStateManager.enableAlpha()
             }
 
+            // S4.4 手部照亮（renew 开火后 50ms 窗口）：渲染枪体前提亮 lightmap，finally 中恢复
+            val muzzleLightSaved = if (!bloomOnly) {
+                LegacyMuzzleParticles.beginFirstPersonMuzzleLight(player, TACZClientAssetManager.getGunDisplay(prepared.displayId))
+            } else {
+                null
+            }
+
             try {
                 if (!bloomOnly && !loggedFirstPersonRender) {
                     TACZLegacy.logger.info("[FirstPersonRenderGunEvent] First-person render hook active for {}", gunId)
@@ -575,12 +624,18 @@ internal object FirstPersonRenderGunEvent {
 
                 if (!bloomOnly) {
                     val previousBeamContext = BeamRenderer.pushRenderContext(BeamRenderer.RenderContext.FIRST_PERSON)
+                    // CL21：第一人称手持上下文必须显式置位，否则 TextShowRender 的门控永远为 false，
+                    // 模型文字在本应显示的视角也不会绘制（此前只有 TEISR 分支置位）。
+                    val previousFirstPersonHand = model.isFirstPersonHand
+                    model.setFirstPersonHand(true)
                     try {
                         model.render(prepared.stack)
                     } finally {
+                        model.setFirstPersonHand(previousFirstPersonHand)
                         BeamRenderer.popRenderContext(previousBeamContext)
                     }
-                    cacheMuzzleRenderOffset(model, partialTicks)
+                    cacheMuzzleRenderOffset(model, partialTicks, renewBasePoseInv)
+                    cacheParticleLocatorOffsets(model, partialTicks)
                     if (inlineBloom) {
                         val renderedInlineBloom = TACZBloomBridge.renderInlineFirstPersonBloom(prepared.registeredTexture) {
                             model.renderBloom(prepared.stack)
@@ -593,6 +648,7 @@ internal object FirstPersonRenderGunEvent {
                     model.renderBloom(prepared.stack)
                 }
             } finally {
+                LegacyMuzzleParticles.endFirstPersonMuzzleLight(muzzleLightSaved)
                 model.renderHand = renderHand
                 if (!bloomOnly) {
                     MuzzleFlashRender.isSelf = false
@@ -603,6 +659,7 @@ internal object FirstPersonRenderGunEvent {
                 if (previousAlphaTest) GlStateManager.enableAlpha() else GlStateManager.disableAlpha()
             }
         } finally {
+            com.tacz.legacy.client.model.functional.RenewFlashRenderer.setBasePoseInverse(previousRenewBasePoseInv)
             restoreRootNodeRenderState(rootNode, rootSnapshot)
             GlStateManager.popMatrix()
         }
@@ -624,6 +681,7 @@ internal object FirstPersonRenderGunEvent {
         gunId: ResourceLocation,
         aimingProgress: Float,
         refitScreenOpeningProgress: Float,
+        displayInstance: GunDisplayInstance?,
     ) {
         val rawIdlePath = FirstPersonRenderMatrices.fromBedrockPath(model.idleSightPath)
         val resolvedAimingView = resolveAimingView(model, stack, gunId)
@@ -689,10 +747,31 @@ internal object FirstPersonRenderGunEvent {
             return fallbackMatrix
         }
 
+        // CL02：ADS 分轴曲线（ads_path，上游 FirstPersonRenderGunEvent.java L219-248 等价）。
+        // 旋转按 rotation 曲线插值；x/y/z 平移在旋转插值结果上按各自曲线修正差值。
+        // 无 ads_path（或无效）时全部退化为线性——与旧行为一致。
+        val adsPath = displayInstance?.adsPath?.takeIf { it.isValid() }
+        val adsRotationProgress = adsPath?.rotation(clampedAimingProgress) ?: clampedAimingProgress
         val baseAimingMatrix = when {
             clampedAimingProgress <= 0.0f -> idleViewMatrix
             clampedAimingProgress >= 1.0f -> aimingViewMatrix
-            else -> FirstPersonRenderMatrices.interpolateMatrix(idleViewMatrix, aimingViewMatrix, clampedAimingProgress)
+            else -> FirstPersonRenderMatrices.interpolateMatrix(idleViewMatrix, aimingViewMatrix, adsRotationProgress)
+        }
+        if (adsPath != null && clampedAimingProgress > 0.0f && clampedAimingProgress < 1.0f) {
+            // 端点处 x(p)-rot(p) 与曲线窗口自然归零，这里只处理中间段；
+            // 后续 baseBlendWeight 混合与上游 positioningWeight 等价（线性性保证权重传播到修正项）。
+            baseAimingMatrix.m30(
+                baseAimingMatrix.m30() + (aimingViewMatrix.m30() - idleViewMatrix.m30()) *
+                    (adsPath.x(clampedAimingProgress) - adsRotationProgress),
+            )
+            baseAimingMatrix.m31(
+                baseAimingMatrix.m31() + (aimingViewMatrix.m31() - idleViewMatrix.m31()) *
+                    (adsPath.y(clampedAimingProgress) - adsRotationProgress),
+            )
+            baseAimingMatrix.m32(
+                baseAimingMatrix.m32() + (aimingViewMatrix.m32() - idleViewMatrix.m32()) *
+                    (adsPath.z(clampedAimingProgress) - adsRotationProgress),
+            )
         }
         val transformMatrix = Matrix4f().identity()
         if (FirstPersonRenderMatrices.isFinite(baseAimingMatrix)) {
@@ -719,6 +798,13 @@ internal object FirstPersonRenderGunEvent {
                 "final first-person positioning matrix was non-finite, retrying with staged lerp fallback",
             )
             transformMatrix.set(buildStagedFallbackMatrix())
+        }
+
+        // CL02：瞄具 idle 高度补偿（上游 L247-248）——非开镜状态把枪整体抬高
+        // idle_scope_height_adjust/16，y 曲线进度走完后归零（瞄准姿态本身不需要抬高）。
+        if (resolvedAimingView.scopeIdleHeightAdjust != 0f) {
+            val heightProgress = adsPath?.y(clampedAimingProgress) ?: clampedAimingProgress
+            transformMatrix.m31(transformMatrix.m31() + resolvedAimingView.scopeIdleHeightAdjust * (1.0f - heightProgress))
         }
         if (!FirstPersonRenderMatrices.isFinite(transformMatrix)) {
             failFirstPersonPositioning(gunId, "Computed non-finite first-person positioning matrix after staged fallback")
@@ -774,6 +860,7 @@ internal object FirstPersonRenderGunEvent {
             },
             viewIndex = viewIndex,
             transitionKey = transitionKey,
+            scopeIdleHeightAdjust = attachmentIndex.idleScopeHeightAdjust / 16f,
         )
     }
 
@@ -845,9 +932,14 @@ internal object FirstPersonRenderGunEvent {
     internal fun onCameraSetup(event: EntityViewRenderEvent.CameraSetup) {
         val player = Minecraft.getMinecraft().player ?: return
         val stack = player.heldItemMainhand
-        if (stack.item !is IGun) return
+        val gun = stack.item as? IGun ?: return
         val model = lastRenderedModel ?: return
-        val (yaw, pitch, roll) = applyCameraAnimation(model, event.yaw, event.pitch, event.roll)
+        // CL02：摄像机动画轨按开镜进度与倍率缩小（上游 GunItemRendererWrapper L148/L164）。
+        val multiplier = FirstPersonFovHooks.cameraAnimationMultiplier(
+            getPreparedAimingProgress() ?: 0f,
+            gun.getAimingZoom(stack),
+        )
+        val (yaw, pitch, roll) = applyCameraAnimation(model, event.yaw, event.pitch, event.roll, multiplier)
         event.yaw = yaw
         event.pitch = pitch
         event.roll = roll
@@ -859,8 +951,14 @@ internal object FirstPersonRenderGunEvent {
      * Apply camera animation from the state machine to the world camera.
      * Called from an EntityViewRenderEvent hook (e.g. CameraSetup).
      */
-    internal fun applyCameraAnimation(model: BedrockAnimatedModel, yaw: Float, pitch: Float, roll: Float): Triple<Float, Float, Float> {
-        val q: Quaternionf = MathUtil.multiplyQuaternion(model.cameraAnimationObject.rotationQuaternion, 1f)
+    internal fun applyCameraAnimation(
+        model: BedrockAnimatedModel,
+        yaw: Float,
+        pitch: Float,
+        roll: Float,
+        multiplier: Float = 1f,
+    ): Triple<Float, Float, Float> {
+        val q: Quaternionf = MathUtil.multiplyQuaternion(model.cameraAnimationObject.rotationQuaternion, multiplier)
         val yawDelta = Math.toDegrees(Math.asin((2 * (q.w() * q.y() - q.x() * q.z())).toDouble())).toFloat()
         val pitchDelta = Math.toDegrees(
             Math.atan2(
@@ -892,7 +990,42 @@ internal object FirstPersonRenderGunEvent {
         return Triple(yaw + yawDelta, pitch + pitchDelta, roll + rollDelta)
     }
 
-    private fun cacheMuzzleRenderOffset(model: BedrockGunModel, partialTicks: Float) {
+    /**
+     * CL06：逐帧缓存动画 particle_effects locator 骨骼的视空间偏移。
+     * 与枪口缓存同一套坐标约定（x 右 / y 上 / -z 前，z 做 FOV 缩放补偿）。
+     */
+    private fun cacheParticleLocatorOffsets(model: BedrockGunModel, partialTicks: Float) {
+        val paths = model.particleLocatorPaths
+        if (paths.isEmpty()) {
+            cachedParticleLocatorOffsets = emptyMap()
+            cachedParticleLocatorFrameId = -1L
+            cachedParticleLocatorGunId = null
+            return
+        }
+        val offsets = HashMap<String, Vector3f>()
+        val zFovScale = resolveItemToWorldFovScale(partialTicks)
+        for ((name, path) in paths) {
+            GlStateManager.pushMatrix()
+            try {
+                path.forEach(BedrockPart::translateAndRotateAndScale)
+                muzzleMatrixBuffer.clear()
+                GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, muzzleMatrixBuffer)
+                muzzleMatrixBuffer.rewind()
+                val poseMatrix = Matrix4f()
+                poseMatrix.set(muzzleMatrixBuffer)
+                offsets[name] = Vector3f(poseMatrix.m30(), poseMatrix.m31(), poseMatrix.m32() * zFovScale)
+            } finally {
+                GlStateManager.popMatrix()
+            }
+        }
+        cachedParticleLocatorOffsets = offsets
+        cachedParticleLocatorFrameId = renderFrameId
+        cachedParticleLocatorGunId = model.currentGunItem.takeIf { !it.isEmpty }?.let {
+            (it.item as? IGun)?.getGunId(it)
+        }
+    }
+
+    private fun cacheMuzzleRenderOffset(model: BedrockGunModel, partialTicks: Float, renewBasePoseInv: Matrix4f?) {
         val muzzlePath = model.muzzleFlashPosPath
         if (muzzlePath == null || muzzlePath.isEmpty()) {
             cachedMuzzleRenderOffset = null
@@ -917,6 +1050,21 @@ internal object FirstPersonRenderGunEvent {
             cachedMuzzleFrameId = renderFrameId
             cachedMuzzleGunId = model.currentGunItem.takeIf { !it.isEmpty }?.let {
                 (it.item as? IGun)?.getGunId(it)
+            }
+            // RENEW smoke has its own lateral-FOV world mapping. Preserve the old
+            // tracer cachedMuzzleRenderOffset (depth-scaled) contract above.
+            val player = Minecraft.getMinecraft().player
+            if (player != null && renewBasePoseInv != null && LegacyMuzzleParticles.hasPendingFirstPersonSmoke(player)) {
+                val emitterTransform = Matrix4f(renewBasePoseInv).mul(poseMatrix)
+                val localScale = Vector3f(emitterTransform.m00(), emitterTransform.m01(), emitterTransform.m02()).length()
+                val worldParticleScale = localScale * com.tacz.legacy.client.particle.RenewMuzzleTransform.worldParticleScale(zFovScale)
+                if (!worldParticleScale.isFinite() || worldParticleScale <= 0.0f) return
+                com.tacz.legacy.client.particle.RenewCameraSnapshot.toWorld(poseMatrix, partialTicks, zFovScale)?.let { worldMuzzle ->
+                    LegacyMuzzleParticles.consumeFirstPersonSmoke(
+                        model.currentGunItem, worldMuzzle,
+                        worldParticleScale,
+                    )
+                }
             }
             logTracerDebugMuzzleOffset(partialTicks, zFovScale)
             logTracerDebugMuzzleScreenPosition()

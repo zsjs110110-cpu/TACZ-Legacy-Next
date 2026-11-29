@@ -1,7 +1,7 @@
 [
 {
   "modid": "tacz",
-  "name": "Timeless & Classics Guns: Legacy",
+  "name": "${mod_name}",
   "description": "TACZ 的 1.12.2 Kotlin 移植分支（开发中）。",
   "version": "${version}",
   "mcversion": "${mcversion}",

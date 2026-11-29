@@ -31,6 +31,8 @@ public object SoundManager {
     public const val KILL_SOUND: String = "kill"
     public const val UNINSTALL_SOUND: String = "uninstall"
     public const val INSTALL_SOUND: String = "install"
+    /** 1.2.0 主动卸弹成功音效（对齐上游 SoundManager.UNLOAD_SOUND）。 */
+    public const val UNLOAD_SOUND: String = "unload"
 
     @JvmStatic
     public fun sendSoundToNearby(

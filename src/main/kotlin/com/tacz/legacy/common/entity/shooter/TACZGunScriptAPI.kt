@@ -2,28 +2,36 @@ package com.tacz.legacy.common.entity.shooter
 
 import com.tacz.legacy.api.DefaultAssets
 import com.tacz.legacy.api.event.GunFireEvent
+import com.tacz.legacy.api.event.GunFirePostEvent
 import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.attachment.AttachmentType
 import com.tacz.legacy.api.item.gun.FireMode
 import com.tacz.legacy.api.modifier.Modifier
+import com.tacz.legacy.api.util.LuaEntityAccessor
+import com.tacz.legacy.api.util.LuaNbtAccessor
 import com.tacz.legacy.common.application.refit.LegacyGunRefitRuntime
+import com.tacz.legacy.common.config.LegacyConfigManager
 import com.tacz.legacy.common.entity.EntityKineticBullet
+import com.tacz.legacy.common.foundation.LegacyGunClock
+import com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport
 import com.tacz.legacy.common.item.ModernKineticGunItem
 import com.tacz.legacy.common.network.TACZNetworkHandler
 import com.tacz.legacy.common.network.message.event.ServerMessageGunFire
+import com.tacz.legacy.common.network.message.event.ServerMessageGunFirePost
 import com.tacz.legacy.common.resource.*
 import com.tacz.legacy.sound.SoundManager
 import net.minecraft.entity.EntityLivingBase
 import net.minecraft.item.ItemStack
+import net.minecraft.nbt.NBTTagCompound
 import net.minecraftforge.common.MinecraftForge
 import net.minecraftforge.fml.relauncher.Side
 import net.minecraftforge.items.CapabilityItemHandler
 import org.luaj.vm2.LuaFunction
 import org.luaj.vm2.LuaTable
 import org.luaj.vm2.LuaValue
-import org.luaj.vm2.lib.jse.CoerceJavaToLua
 import java.util.function.BooleanSupplier
 import java.util.function.Supplier
+import com.tacz.legacy.common.resource.LuaSafeCoerce
 
 /**
  * 枪械数据脚本 API。与上游 TACZ ModernKineticGunScriptAPI 行为 1:1 对齐。
@@ -47,11 +55,18 @@ internal class TACZGunScriptAPI {
     private var gunData: GunCombatData? = null
     private var scriptParamTable: LuaTable? = null
 
+    // API-04：脚本侧 NBT / 实体包装的惰性缓存（与上游 getNbt/getEntityUtil 一致）
+    private var nbtUtil: LuaNbtAccessor? = null
+    private var nbtUtilSourceTag: NBTTagCompound? = null
+    private var entityAccessor: LuaEntityAccessor? = null
+    private var entityAccessorShooter: EntityLivingBase? = null
+
     /**
      * 脚本可调用的单发伤害倍率。对齐上游 ModernKineticGunScriptAPI#setShotDamageMultiplier：
      * 脚本在 shootOnce 之前设置，本次射击生成的所有子弹都套用该值；默认 1，不设置时与基线完全一致。
      */
-    private var shotDamageMultiplier: Float = 1.0f
+    private var shotDamageScale: Float = 1.0f
+    private var projectileSpeedScale: Float = 1.0f
 
     fun initGunItem() {
         val item = itemStack.item
@@ -63,7 +78,7 @@ internal class TACZGunScriptAPI {
             if (params != null) {
                 val t = LuaTable()
                 for ((k, v) in params) {
-                    t.set(k, CoerceJavaToLua.coerce(v))
+                    t.set(k, LuaSafeCoerce.coerce(v))
                 }
                 scriptParamTable = t
             }
@@ -85,21 +100,34 @@ internal class TACZGunScriptAPI {
         val fireMode = gun.getFireMode(itemStack)
         val cycles = if (fireMode == FireMode.BURST) data.burstCount.coerceAtLeast(1) else 1
         val period = if (fireMode == FireMode.BURST) data.getBurstShootIntervalMs() else 1L
+        val shotDamage = shotDamageScale
+        val shotSpeed = projectileSpeedScale
 
         BurstFireTaskScheduler.addCycleTask(BooleanSupplier {
-            performSingleFire(consumeAmmo)
+            performSingleFire(consumeAmmo, shotDamage, shotSpeed)
         }, period, cycles)
     }
 
     /**
      * 脚本入口：设置本次射击的伤害倍率（上游 ModernKineticGunScriptAPI#setShotDamageMultiplier）。
-     * 负数按 0 处理；下次 shootOnce 生成的所有子弹（含霰弹/连发）都会乘上该值。
+     * 下次 shootOnce 生成的所有子弹（含霰弹/连发）都会使用同一倍率。
      */
     fun setShotDamageMultiplier(value: Float) {
-        shotDamageMultiplier = value.coerceAtLeast(0f)
+        shotDamageScale = clampShotMultiplier(value)
     }
 
-    private fun performSingleFire(consumeAmmo: Boolean): Boolean {
+    fun getShotDamageMultiplier(): Float = shotDamageScale
+
+    fun setProjectileSpeedMultiplier(value: Float) {
+        projectileSpeedScale = clampShotMultiplier(value)
+    }
+
+    fun getProjectileSpeedMultiplier(): Float = projectileSpeedScale
+
+    private fun clampShotMultiplier(value: Float): Float =
+        if (value.isNaN()) 1f else value.coerceIn(0f, 256f)
+
+    private fun performSingleFire(consumeAmmo: Boolean, shotDamage: Float, shotSpeed: Float): Boolean {
         if (shooter.isDead || shooter.heldItemMainhand !== itemStack || shooter.heldItemMainhand.isEmpty) {
             return false
         }
@@ -130,7 +158,7 @@ internal class TACZGunScriptAPI {
             val heatFunc = GunScriptHooks.find(data, "handle_shoot_heat")
             if (heatFunc != null) {
                 GunScriptHooks.run(data, "handle_shoot_heat", { handleShootHeat() }) {
-                    heatFunc.call(CoerceJavaToLua.coerce(this))
+                    heatFunc.call(LuaSafeCoerce.coerce(this))
                 }
             } else {
                 handleShootHeat()
@@ -141,8 +169,8 @@ internal class TACZGunScriptAPI {
         if (!shooter.world.isRemote) {
             val bulletData = data.bulletData
             val gunId = gun.getGunId(itemStack)
-            val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
-            val gunDisplayId = TACZGunPackPresentation.resolveGunDisplayId(snapshot, gunId)
+            // API-07：子弹/音效携带的 display 与渲染同源（物品级覆盖优先，缺省回退枪械默认）。
+            val gunDisplayId = LegacyRuntimeTooltipSupport.resolveGunDisplayId(itemStack, gun)
                 ?: DefaultAssets.DEFAULT_GUN_DISPLAY_ID
             val nearbySoundProfile = TACZGunSoundRouting.resolveNearbyFireSoundProfile(itemStack)
             val ammoId = data.ammoId ?: DefaultAssets.EMPTY_AMMO_ID
@@ -162,21 +190,31 @@ internal class TACZGunScriptAPI {
             val fireMode = gun.getFireMode(itemStack)
             // 对齐 LivingEntityShoot.performSingleFire：脚本枪同样应用 fire_mode_adjust 全部 5 项调整
             val fireModeAdjust = data.fireModeAdjusts[fireMode]
-            val processedSpeedBase = (bulletData.getProcessedSpeed() + (fireModeAdjust?.ammoSpeed ?: 0f)).coerceAtLeast(0.1f)
+            // DATA-03：对齐上游 AmmoSpeedModifier.initCache + ModernKineticGunScriptAPI:149-151。
+            // 聚合必须在 m/s 量纲上完成（基础 speed + fire_mode 差值 → 配件 eval），
+            // 最后才 ×全局倍率并 /20 转 tick 速度。
+            val ammoSpeedBase = bulletData.speed + (fireModeAdjust?.ammoSpeed ?: 0f)
             // 兼容层 ③ C1-2/C1-5：配件 modifier 一次收集，ammo_speed 先 eval 出初速，
             // damage/战斗属性在子弹循环内覆盖（必须早于 applySpread）
             val attachmentModifiers = com.tacz.legacy.common.resource.TACZGunPropertyResolver.collectAttachmentModifiers(itemStack, gun)
-            val processedSpeed = if (attachmentModifiers != null && attachmentModifiers.ammoSpeed.isNotEmpty()) {
+            val modifiedSpeedPerSecond = if (attachmentModifiers != null && attachmentModifiers.ammoSpeed.isNotEmpty()) {
                 com.tacz.legacy.common.resource.TACZAttachmentModifierRegistry
-                    .evalNumeric(attachmentModifiers.ammoSpeed, processedSpeedBase.toDouble()).toFloat().coerceAtLeast(0.1f)
+                    .evalNumeric(attachmentModifiers.ammoSpeed, ammoSpeedBase.toDouble()).toFloat()
             } else {
-                processedSpeedBase
+                ammoSpeedBase
             }
+            val processedSpeed = BulletCombatData.toProcessedSpeed(
+                modifyCachedProperty(data, LegacyGunPropertyModification.AMMO_SPEED, modifiedSpeedPerSecond).toFloat(),
+                LegacyConfigManager.common.globalBulletSpeedModifier.toFloat(),
+            ).let { speed -> (speed * shotSpeed).coerceIn(0f, Float.MAX_VALUE) }
             val bulletAmount = TACZBulletSpreadResolver.resolveBulletAmount(itemStack, gun, data)
             val pitchVal = pitchSupplier?.get() ?: shooter.rotationPitch
             val yawVal = yawSupplier?.get() ?: shooter.rotationYaw
             // 配件 ignite 合并（循环外算一次）
             val attachmentIgnite = com.tacz.legacy.common.resource.TACZGunPropertyResolver.resolveIgnite(itemStack, gun, data)
+
+            // 施工图 S2.3：脚本路径同样应用后坐力推进
+            TACZRecoilPush.apply(shooter, itemStack, gun, data, bulletAmount, pitchVal, yawVal)
 
             for (i in 0 until bulletAmount) {
                 val isTracer = bulletData.hasTracerAmmo() && nextBulletIsTracer(bulletData.tracerCountInterval)
@@ -185,7 +223,7 @@ internal class TACZGunScriptAPI {
                 )
                 bullet.applyShotgunDamageSpread(bulletAmount)
                 // 脚本单发伤害倍率：每次射击把当前值同步到每颗子弹（默认 1，不影响未调用脚本的路径）
-                bullet.setShotDamageMultiplier(shotDamageMultiplier)
+                bullet.setShotDamageMultiplier(shotDamage)
                 fireModeAdjust?.let {
                     bullet.applyFireModeDamageAdjust(it.damage)
                     bullet.applyFireModeExtraAdjust(it.armorIgnore, it.headShot, it.knockback)
@@ -201,6 +239,8 @@ internal class TACZGunScriptAPI {
                     bullet.applyAttachmentExplosion(it.explosion)
                 }
                 bullet.applyIgniteModifier(attachmentIgnite)
+                // B1/A01：脚本动态属性修改（与 LivingEntityShoot 路径一致；脚本路径复用本 api 上下文）
+                bullet.applyScriptPropertyModification(this, data)
                 TACZBulletSpreadResolver.applySpread(
                     shooter = shooter,
                     dataHolder = dataHolder,
@@ -216,6 +256,10 @@ internal class TACZGunScriptAPI {
                 )
                 shooter.world.spawnEntity(bullet)
             }
+
+            // 施工图 S2.5：脚本射击成功同样发布后置事件并通知客户端
+            MinecraftForge.EVENT_BUS.post(GunFirePostEvent(shooter, itemStack, Side.SERVER))
+            TACZNetworkHandler.sendToTrackingEntity(ServerMessageGunFirePost(shooter.entityId, itemStack), shooter)
         }
         return true
     }
@@ -342,6 +386,28 @@ internal class TACZGunScriptAPI {
         iGun?.setBulletInBarrel(itemStack, ammoInBarrel)
     }
 
+    /**
+     * 脚本入口：按数量卸弹（对齐上游 ModernKineticGunScriptAPI.unloadAmmo）。
+     * @param barrel 0 保留膛内，1 卸出膛内
+     * @param amount 弹匣卸出数量，0 保留弹匣，-1 清空弹匣
+     * @return 实际卸出总数（含膛内）；无效取值、背包直读或客户端调用返回 0
+     */
+    fun unloadAmmo(barrel: Int, amount: Int): Int {
+        if ((barrel != 0 && barrel != 1) || amount < -1) {
+            return 0
+        }
+        val gun = iGun ?: return 0
+        val data = gunData ?: return 0
+        return com.tacz.legacy.common.item.LegacyGunAmmoUnload.unloadAmmo(
+            shooter = shooter,
+            stack = itemStack,
+            iGun = gun,
+            gunData = data,
+            unloadBarrel = barrel == 1,
+            amount = amount,
+        )
+    }
+
     fun useInventoryAmmo(): Boolean = iGun?.useInventoryAmmo(itemStack) ?: false
 
     // =====================================================================
@@ -368,10 +434,15 @@ internal class TACZGunScriptAPI {
         return dataHolder.lastShootTimestamp + dataHolder.baseTimestamp
     }
 
-    fun getCurrentTimestamp(): Long = System.currentTimeMillis()
+    fun getCurrentTimestamp(): Long = LegacyGunClock.actionNowMillis(shooter.world)
+
+    fun getRealSystemTimestamp(): Long = System.currentTimeMillis()
 
     fun adjustShootInterval(alpha: Long) {
-        dataHolder.shootTimestamp += alpha
+        // 无上一发时不把偏移写进未初始化字段；-1 可能恰是合法时间戳，必须靠显式计数判断。
+        if (dataHolder.timedShotCount > 0) {
+            dataHolder.shootTimestamp += alpha
+        }
     }
 
     fun adjustReloadTime(alpha: Long) {
@@ -384,6 +455,22 @@ internal class TACZGunScriptAPI {
 
     fun getAimingProgress(): Float = dataHolder.aimingProgress
 
+    fun getChargeProgress(): Float = dataHolder.chargeProgress
+
+    fun hasChargeData(): Boolean = chargeData() != null
+
+    fun getMaxCharge(): Float = chargeData()?.maxCharge ?: 0f
+
+    fun getFireThreshold(): Float = chargeData()?.fireThreshold ?: 0f
+
+    fun getChargeRatio(): Float {
+        val maxCharge = getMaxCharge()
+        return if (maxCharge > 0f) (getChargeProgress() / maxCharge).coerceIn(0f, 1f) else 0f
+    }
+
+    private fun chargeData(): ChargeData? =
+        iGun?.let { gun -> gunData?.chargeData?.get(gun.getFireMode(itemStack)) }
+
     fun getReloadStateType(): Int = dataHolder.reloadStateType.ordinal
 
     fun getFireMode(): Int = (iGun?.getFireMode(itemStack) ?: FireMode.UNKNOWN).ordinal
@@ -394,7 +481,7 @@ internal class TACZGunScriptAPI {
 
     fun getReloadTime(): Long {
         if (dataHolder.reloadTimestamp == -1L) return 0L
-        return System.currentTimeMillis() - dataHolder.reloadTimestamp
+        return getCurrentTimestamp() - dataHolder.reloadTimestamp
     }
 
     // =====================================================================
@@ -403,7 +490,8 @@ internal class TACZGunScriptAPI {
 
     fun getBoltTime(): Long {
         if (!dataHolder.isBolting) return 0L
-        return System.currentTimeMillis() - dataHolder.boltTimestamp
+        // 审计 §16：boltTimestamp 是 tick 时基；墙钟差值会让 defaultTickBolt 瞬间完成拉栓。
+        return com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) - dataHolder.boltTimestamp
     }
 
     // =====================================================================
@@ -414,8 +502,55 @@ internal class TACZGunScriptAPI {
         dataHolder.scriptData = luaValue
     }
 
+    fun getCachedProperty(id: String): LuaValue =
+        LegacyGunPropertyModification.cachedValue(dataHolder, itemStack, id)
+
+    internal fun modifyCachedProperty(gunData: GunCombatData, id: String, original: Number): Number =
+        LegacyGunPropertyModification.modifyCached(this, dataHolder, itemStack, gunData, id, original)
+
     fun getCachedScriptData(): LuaValue {
         return dataHolder.scriptData as? LuaValue ?: LuaValue.NIL
+    }
+
+    // =====================================================================
+    // 安全 NBT / 实体访问（API-04，对齐上游 ModernKineticGunScriptAPI#getNbt/#getEntityUtil）
+    // =====================================================================
+
+    /**
+     * 当前枪械物品的 NBT 访问器。缺 tag 时创建并挂到物品上，保证脚本写入可持久化。
+     * 返回包装只暴露基本类型读写，不交出原始 [NBTTagCompound]。
+     */
+    fun getNbt(): LuaNbtAccessor {
+        val existing = itemStack.tagCompound
+        if (existing == null) {
+            val created = NBTTagCompound()
+            itemStack.tagCompound = created
+            return LuaNbtAccessor(created).also {
+                nbtUtil = it
+                nbtUtilSourceTag = created
+            }
+        }
+        val cached = nbtUtil
+        if (cached != null && nbtUtilSourceTag === existing) {
+            return cached
+        }
+        return LuaNbtAccessor(existing).also {
+            nbtUtil = it
+            nbtUtilSourceTag = existing
+        }
+    }
+
+    /**
+     * 当前开枪实体的受限工具包装（发消息 / 血量 / 通用伤害 / 文本组件）。
+     * 同一 API 实例内按实体身份缓存，换射手后自动重建。
+     */
+    fun getEntityUtil(): LuaEntityAccessor {
+        val cached = entityAccessor
+        if (cached != null && entityAccessorShooter === shooter) {
+            return cached
+        }
+        entityAccessorShooter = shooter
+        return LuaEntityAccessor(shooter).also { entityAccessor = it }
     }
 
     fun getScriptParams(): LuaTable {
@@ -428,8 +563,25 @@ internal class TACZGunScriptAPI {
 
     fun safeAsyncTask(value: LuaValue, delayMs: Long, periodMs: Long, cycles: Int) {
         val func = value.checkfunction()
+        // G3（对齐上游 1.2.0 GunScriptGuard，施工图 GP-A）：延迟回调的异常隔离+持枪身份重查。
+        // 旧实现把 func.call().checkboolean() 直接交给调度器——脚本 LuaError 或非 boolean
+        // 返回值会传播进服务端 tick 崩服；死亡/换枪/离线后回调仍对失效上下文执行。
+        // 现在：身份失效（死亡/换枪/空物品）或回调异常 → 记一次日志并终止该任务。
         BurstFireTaskScheduler.addCycleTask(
-            BooleanSupplier { func.call().checkboolean() },
+            BooleanSupplier {
+                if (shooter.isDead || shooter.heldItemMainhand !== itemStack || itemStack.isEmpty) {
+                    return@BooleanSupplier false
+                }
+                try {
+                    func.call().checkboolean()
+                } catch (throwable: Throwable) {
+                    com.tacz.legacy.TACZLegacy.logger.warn(
+                        "Async lua task aborted ({}: {})",
+                        throwable.javaClass.simpleName, throwable.message
+                    )
+                    false
+                }
+            },
             delayMs, periodMs, cycles,
         )
     }
@@ -479,7 +631,8 @@ internal class TACZGunScriptAPI {
     fun calcHeatReduction(heatTimestamp: Long): Float {
         val data = gunData ?: return 0f
         if (!data.hasHeatData) return 0f
-        return ((System.currentTimeMillis() - heatTimestamp).toFloat() / 10000f) * data.heatCoolingMultiplier
+        // 审计 §16：heatTimestamp 是 tick 时基，必须同时基取 now（墙钟差值会让冷却量爆炸）。
+        return ((com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world) - heatTimestamp).toFloat() / 10000f) * data.heatCoolingMultiplier
     }
 
     // =====================================================================

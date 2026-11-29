@@ -91,6 +91,8 @@ public class ClientMessageRefitGun() : IMessage, IMessageHandler<ClientMessageRe
             }
             player.inventory.markDirty()
             player.inventoryContainer.detectAndSendChanges()
+            // S7（§9.3）：进度 tacz:gun_refit——完成一次配件改装（保存成功）时触发。
+            com.tacz.legacy.common.advancement.GunRefitTrigger.get().trigger(player)
             TACZNetworkHandler.sendToPlayer(ServerMessageRefreshRefitScreen(), player)
         }
         return null

@@ -1,6 +1,5 @@
 package com.tacz.legacy.util.math;
 
-import java.util.Date;
 import java.util.Random;
 
 /**
@@ -14,7 +13,9 @@ public class PerlinNoise {
     private final long periodMs;
     private float prevNum;
     private float num;
-    private long prevTime = new Date().getTime();
+    /** SUP-09：与上游一致使用枪械时钟（暂停感知、跨世界 epoch），不用 wall clock。 */
+    private long prevTime = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis();
+    private long epoch = com.tacz.legacy.common.foundation.LegacyGunClock.currentEpoch();
     private boolean reverse = false;
 
     public PerlinNoise(float rangeDown, float rangeUp, long periodMs) {
@@ -37,7 +38,19 @@ public class PerlinNoise {
     }
 
     public float getValue() {
-        long periodTime = new Date().getTime() - prevTime;
+        long now = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis();
+        long currentEpoch = com.tacz.legacy.common.foundation.LegacyGunClock.currentEpoch();
+        if (currentEpoch != epoch) {
+            // 跨世界/重载后旧噪声相位失效：重置时间基准与端点，避免大跳变
+            epoch = currentEpoch;
+            prevTime = now;
+            prevNum = random.nextFloat() * (rangeUp - rangeDown) + rangeDown;
+            num = random.nextFloat() * (rangeUp - rangeDown) + rangeDown;
+            if (reverse && prevNum * num > 0) {
+                num = -num;
+            }
+        }
+        long periodTime = now - prevTime;
         long repeat = periodTime / periodMs;
         long partialTime = periodTime % periodMs;
         prevTime += repeat * periodMs;

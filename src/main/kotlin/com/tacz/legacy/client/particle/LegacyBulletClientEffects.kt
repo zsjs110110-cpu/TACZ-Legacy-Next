@@ -2,10 +2,9 @@ package com.tacz.legacy.client.particle
 
 import com.tacz.legacy.common.entity.EntityKineticBullet
 import com.tacz.legacy.common.registry.LegacySoundEvents
-import net.minecraft.block.Block
 import net.minecraft.client.Minecraft
 import net.minecraft.util.EnumFacing
-import net.minecraft.util.EnumParticleTypes
+import net.minecraft.util.ResourceLocation
 import net.minecraft.util.SoundCategory
 import net.minecraft.util.math.BlockPos
 import net.minecraft.util.math.Vec3d
@@ -13,55 +12,39 @@ import net.minecraftforge.fml.relauncher.Side
 import net.minecraftforge.fml.relauncher.SideOnly
 
 /**
- * 子弹相关的纯客户端表现：命中方块的弹孔 / 碎屑 / 音效，以及子弹从玩家身边掠过的音效。
+ * 子弹相关的纯客户端表现：命中方块的弹孔 / 碎屑 / display 配置粒子 / 音效，以及子弹从玩家身边掠过的音效。
+ * S4.5：弹孔门禁（enable_bullet_hole 三级优先级）、碎屑数量配置化（hit_block_particle_count）、
+ * display 配置粒子（hit_surface_particles）在 {@link LegacyHitSurfaceParticles} 实现。
  */
 @SideOnly(Side.CLIENT)
 internal object LegacyBulletClientEffects {
     /** 子弹轨迹与玩家眼睛的距离小于该值时播放掠过音效 */
     private const val WHIZ_DISTANCE: Double = 3.0
-    private const val BLOCK_CRACK_PARTICLE_COUNT: Int = 6
 
-    internal fun onBulletHitBlock(blockPos: BlockPos, face: EnumFacing, hitX: Double, hitY: Double, hitZ: Double) {
+    internal fun onBulletHitBlock(
+        blockPos: BlockPos,
+        face: EnumFacing,
+        hitX: Double,
+        hitY: Double,
+        hitZ: Double,
+        ammoId: ResourceLocation?,
+        gunDisplayId: ResourceLocation?,
+        incendiary: Boolean,
+    ) {
         val minecraft = Minecraft.getMinecraft()
         val world = minecraft.world ?: return
         val state = world.getBlockState(blockPos)
         if (state.material.isLiquid || world.isAirBlock(blockPos)) {
             return
         }
-        val stateId = Block.getStateId(state)
 
-        // 弹孔
-        minecraft.effectRenderer.spawnEffectParticle(
-            LegacyParticleFactoryRegistry.BULLET_HOLE_ID,
-            hitX,
-            hitY,
-            hitZ,
-            0.0,
-            0.0,
-            0.0,
-            stateId,
-            face.index,
-            blockPos.x,
-            blockPos.y,
-            blockPos.z,
+        // 弹孔 / 方块碎屑 / display 配置粒子（S4.5 配置化，含三键门禁与距离门）
+        LegacyHitSurfaceParticles.onBulletHitBlock(
+            world, blockPos, face, hitX, hitY, hitZ, ammoId, gunDisplayId, incendiary,
         )
 
-        // 方块碎屑
-        val random = world.rand
-        for (i in 0 until BLOCK_CRACK_PARTICLE_COUNT) {
-            world.spawnParticle(
-                EnumParticleTypes.BLOCK_CRACK,
-                hitX,
-                hitY,
-                hitZ,
-                face.xOffset * 0.1 + (random.nextDouble() - 0.5) * 0.15,
-                face.yOffset * 0.1 + (random.nextDouble() - 0.5) * 0.15,
-                face.zOffset * 0.1 + (random.nextDouble() - 0.5) * 0.15,
-                stateId,
-            )
-        }
-
         // 击中音效：使用方块自身的击中声音
+        val random = world.rand
         val soundType = state.block.getSoundType(state, world, blockPos, null)
         world.playSound(
             hitX,

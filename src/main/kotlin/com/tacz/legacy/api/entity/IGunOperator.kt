@@ -24,6 +24,8 @@ public interface IGunOperator {
     public fun bolt()
     public fun reload()
     public fun cancelReload()
+    /** 主动卸弹（对齐上游 IGunOperator.unloadAmmo，服务端结算）。 */
+    public fun unloadAmmo()
     public fun fireSelect()
     public fun melee()
 
@@ -53,7 +55,7 @@ public interface IGunOperator {
      */
     public fun crawl()
 
-    public fun shoot(pitch: Supplier<Float>, yaw: Supplier<Float>, timestamp: Long, chargeProgress: Float = 0f): ShootResult
+    public fun shoot(pitch: Supplier<Float>, yaw: Supplier<Float>, timestamp: Long, chargeProgress: Float = 0f, hasChargeContext: Boolean = false): ShootResult
 
     public fun needCheckAmmo(): Boolean
     public fun consumesAmmoOrNot(): Boolean

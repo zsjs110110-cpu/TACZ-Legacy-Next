@@ -1,0 +1,45 @@
+{
+  "parent": "tacz:root",
+  "display": {
+    "icon": {
+      "item": "tacz:target"
+    },
+    "title": {
+      "translate": "advancement.tacz.range_time.title"
+    },
+    "description": {
+      "translate": "advancement.tacz.range_time.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true
+  },
+  "criteria": {
+    "obtain": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:target"
+          }
+        ]
+      }
+    },
+    "obtain_target_minecart": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "item": "tacz:target_minecart"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "obtain",
+      "obtain_target_minecart"
+    ]
+  ]
+}

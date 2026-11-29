@@ -1,10 +1,12 @@
 package com.tacz.legacy.common.item
 
+import com.tacz.legacy.api.DefaultAssets
 import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.gun.FireMode
 import net.minecraft.init.Bootstrap
 import net.minecraft.item.ItemStack
 import net.minecraft.nbt.NBTTagCompound
+import net.minecraft.util.ResourceLocation
 import org.junit.Assert.*
 import org.junit.BeforeClass
 import org.junit.Test
@@ -185,6 +187,7 @@ class ModernKineticGunItemNBTTest {
     @Test
     fun `NBT tag constants match upstream`() {
         assertEquals("GunId", IGun.GUN_ID_TAG)
+        assertEquals("GunDisplayId", IGun.GUN_DISPLAY_ID_TAG)
         assertEquals("GunFireMode", IGun.FIRE_MODE_TAG)
         assertEquals("GunCurrentAmmoCount", IGun.AMMO_COUNT_TAG)
         assertEquals("HasBulletInBarrel", IGun.BULLET_IN_BARREL_TAG)
@@ -192,5 +195,43 @@ class ModernKineticGunItemNBTTest {
         assertEquals("MaxDummyAmmo", IGun.MAX_DUMMY_AMMO_TAG)
         assertEquals("AttachmentLock", IGun.ATTACHMENT_LOCK_TAG)
         assertEquals("OverHeated", IGun.OVERHEAT_LOCK_TAG)
+    }
+
+    // API-07：GunDisplayId 覆盖入口，对齐上游 GunItemDataAccessor:126-141
+
+    @Test
+    fun `gun display id defaults to default display id`() {
+        assertEquals(DefaultAssets.DEFAULT_GUN_DISPLAY_ID, gunItem.getGunDisplayId(newGunStack()))
+    }
+
+    @Test
+    fun `gun display id round trips and persists as string tag`() {
+        val stack = newGunStack()
+        val displayId = ResourceLocation("demo", "test_rifle_display")
+        gunItem.setGunDisplayId(stack, displayId)
+        assertEquals(displayId, gunItem.getGunDisplayId(stack))
+        assertEquals("demo:test_rifle_display", stack.tagCompound?.getString(IGun.GUN_DISPLAY_ID_TAG))
+    }
+
+    @Test
+    fun `set gun display id null keeps existing tag`() {
+        val stack = newGunStack()
+        gunItem.setGunDisplayId(stack, ResourceLocation("demo", "custom"))
+        gunItem.setGunDisplayId(stack, null)
+        assertEquals(ResourceLocation("demo", "custom"), gunItem.getGunDisplayId(stack))
+    }
+
+    @Test
+    fun `invalid gun display id falls back to default`() {
+        val stack = newGunStack()
+        stack.tagCompound = NBTTagCompound().also { it.setString(IGun.GUN_DISPLAY_ID_TAG, "Not A Valid Id") }
+        assertEquals(DefaultAssets.DEFAULT_GUN_DISPLAY_ID, gunItem.getGunDisplayId(stack))
+    }
+
+    @Test
+    fun `blank gun display id falls back to default`() {
+        val stack = newGunStack()
+        stack.tagCompound = NBTTagCompound().also { it.setString(IGun.GUN_DISPLAY_ID_TAG, "  ") }
+        assertEquals(DefaultAssets.DEFAULT_GUN_DISPLAY_ID, gunItem.getGunDisplayId(stack))
     }
 }

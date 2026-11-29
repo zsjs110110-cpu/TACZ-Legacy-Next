@@ -10,6 +10,30 @@ internal data class PreloadConfigValues(
     var defaultPackDebug: Boolean = false,
 )
 
+/**
+ * GUI07：上游 data tag `tacz:interact_key/whitelist` 的 tacz 条目内建默认集。
+ *
+ * 1.12 没有 block tag 引用语法，vanilla 条目（按钮/门/箱子等）保守不镜像；服务端可用
+ * `tacz-server.cfg` 的 InteractKeyWhitelistBlocks 覆盖，或用黑名单关闭个别方块。
+ */
+internal val DEFAULT_INTERACT_KEY_WHITELIST_BLOCKS: List<String> = listOf(
+    "tacz:gun_smith_table",
+    "tacz:workbench_a",
+    "tacz:workbench_b",
+    "tacz:workbench_c",
+    "tacz:statue",
+    "tacz:gun_pegboard",
+    "tacz:glow_gun_pegboard",
+    "tacz:gun_display_case",
+    "tacz:ammo_storage",
+    "tacz:ammo_storage_gold",
+    "tacz:ammo_storage_diamond",
+)
+
+/** 出厂/空配置回退到内建默认集（老版本配置文件里是空列表，也一并升级）。 */
+internal fun resolveInteractKeyWhitelistBlocks(configured: List<String>): List<String> =
+    configured.ifEmpty { DEFAULT_INTERACT_KEY_WHITELIST_BLOCKS }
+
 internal data class CommonConfigValues(
     var defaultGunFireSoundDistance: Int = 64,
     var defaultGunSilenceSoundDistance: Int = 16,
@@ -46,6 +70,14 @@ internal data class ClientConfigValues(
     var autoReload: Boolean = false,
     var enableLaserFadeOut: Boolean = true,
     var gunLodRenderDistance: Int = 0,
+    var renderMuzzleSmoke: Boolean = true,
+    var staticItemGunVbo: Boolean = true,
+    var renderCreativePackSidebar: Boolean = true,
+    var hitParticleEnable: Boolean = true,
+    var experimentalScopeLens: Boolean = true,
+    var scopeThermalEnable: Boolean = true,
+    var hitExtraParticleEnable: Boolean = true,
+    var hitParticleMaxDistance: Int = 64,
     var bulletHoleParticleLife: Int = 400,
     var bulletHoleParticleFadeThreshold: Double = 0.98,
     var crosshairType: String = "DOT_1",
@@ -59,6 +91,8 @@ internal data class ClientConfigValues(
     var disableInteractHudText: Boolean = false,
     var damageCounterResetTime: Int = 2000,
     var disableMovementAttributeFov: Boolean = true,
+    /** DATA-16：持枪第一人称原版受伤倾斜倍率（上游 GunHurtBobMultiplier，0 禁用、1 原版）。 */
+    var gunHurtBobMultiplier: Float = 0.1f,
     var enableTaczIdInTooltip: Boolean = true,
     // 兼容层 ③：审查/回归用的回滚开关（默认全开，行为与之前一致）
     var enableCameraRecoil: Boolean = true,
@@ -66,10 +100,16 @@ internal data class ClientConfigValues(
     var blockEntityTranslucent: Boolean = false,
     var screenDistanceCoefficient: Double = 1.33,
     var zoomSensitivityBaseMultiplier: Double = 1.0,
+    // S7 基线补齐（上游 1.2.0 配置键，默认值抄上游）：
+    var autoSelectGunSmithTableFilter: Boolean = true,
+    var enableLazyClientAssetLoad: Boolean = true,
+    var firstPersonAnimationSoundTracking: Boolean = false,
+    /** CL17：第三人称副手/快捷栏挂身枪渲染（上游 DISABLE_THIRD_PERSON_OFFHAND_AND_HOTBAR_GUN_RENDER 的取反）。 */
+    var renderThirdPersonOffhandAndHotbarGun: Boolean = true,
 )
 
 internal data class ServerConfigValues(
-    var interactKeyWhitelistBlocks: List<String> = emptyList(),
+    var interactKeyWhitelistBlocks: List<String> = DEFAULT_INTERACT_KEY_WHITELIST_BLOCKS,
     var interactKeyWhitelistEntities: List<String> = emptyList(),
     var interactKeyBlacklistBlocks: List<String> = emptyList(),
     var interactKeyBlacklistEntities: List<String> = emptyList(),
@@ -83,6 +123,25 @@ internal data class ServerConfigValues(
     var headShotAabb: List<String> = emptyList(),
     var ammoBoxStackSize: Int = 3,
     var enableCrawl: Boolean = true,
+    // 施工图 S0.2：上游 1.2.0 SyncConfig/GunConfig/AmmoConfig 新增键，默认值抄上游。
+    // 这些是服务端权威键，经 ServerMessageSyncConfig 下发（1.12 Forge 不自动同步 config）。
+    var enableCrawlWithoutGun: Boolean = true,
+    var crawlMaxUpAngle: Double = 45.0,
+    var crawlMaxDownAngle: Double = 30.0,
+    var useHipFireInaccuracyWhileAirborne: Boolean = false,
+    var enableGunSoundAnger: Boolean = true,
+    var gunSoundNeutralMobAngerDistance: Int = 24,
+    var gunSoundHostileMobAngerDistance: Int = 32,
+    var maxGunSoundMobAngerDistance: Int = 64,
+    var ignoreTeamFriendlyFire: Boolean = false,
+    var destroyBlocks: List<String> = listOf("#forge:glass", "#forge:glass_panes"),
+    var destroyBlockHardnessThreshold: Double = 1.0,
+    var enableBulletDamageIgnoreList: Boolean = false,
+    var bulletDamageIgnoreList: List<String> = listOf("minecraft:painting", "minecraft:item_frame", "minecraft:glow_item_frame"),
+    var bulletHitBlockEffectSendDistance: Int = 128,
+    var gunPegboardWhitelistItems: List<String> = emptyList(),
+    var clientGunPackDownloadUrls: List<String> = emptyList(),
+    var gunPegboardBlacklistItems: List<String> = emptyList(),
 )
 
 internal enum class ServerToggleKey(
@@ -280,7 +339,7 @@ internal object LegacyConfigManager {
                 "The farthest sound distance of the target, including minecarts type."
             )
             common.serverHitboxOffset = cfg.getFloat(
-                "ServerHitboxOffset", "other", 3.0f, -1024.0f, 1024.0f,
+                "ServerHitboxOffset", "other", 3.0f, -Float.MAX_VALUE, Float.MAX_VALUE,
                 "DEV: Server hitbox offset."
             ).toDouble()
             common.serverHitboxLatencyFix = cfg.getBoolean(
@@ -288,7 +347,7 @@ internal object LegacyConfigManager {
                 "Server hitbox latency fix."
             )
             common.serverHitboxLatencyMaxSaveMs = cfg.getFloat(
-                "ServerHitboxLatencyMaxSaveMs", "other", 1000.0f, 250.0f, 60000.0f,
+                "ServerHitboxLatencyMaxSaveMs", "other", 1000.0f, 250.0f, Float.MAX_VALUE,
                 "The maximum latency (in milliseconds) for the server hitbox latency fix saved."
             ).toDouble()
         } finally {
@@ -308,6 +367,19 @@ internal object LegacyConfigManager {
 
             client.enableLaserFadeOut = cfg.getBoolean("EnableLaserFadeOut", "render", true, "Apply fade-out effect on the laser beam.")
             client.gunLodRenderDistance = cfg.getInt("GunLodRenderDistance", "render", 0, 0, Int.MAX_VALUE, "How far to display the LOD model, 0 means always display.")
+    client.renderMuzzleSmoke = cfg.getBoolean("RenderMuzzleSmoke", "render", true, "Whether or not to render the renew (particle) muzzle smoke. Disable this if translucent smoke has issues with shaders.")
+            client.staticItemGunVbo = cfg.getBoolean("EnableStaticItemGunVbo", "render", true, "Experimental VBO rendering for third-person held guns. Falls back to immediate mode on GL errors or when disabled.")
+        client.renderCreativePackSidebar = cfg.getBoolean("RenderCreativePackSidebar", "render", true, "Show the per-content-pack filter sidebar on TaCZ creative tabs.")
+            client.hitParticleEnable = cfg.getBoolean("HitParticleEnable", "render", true, "Whether or not to spawn hit particles (bullet hole / block debris).")
+            client.hitExtraParticleEnable = cfg.getBoolean("HitExtraParticleEnable", "render", true, "Whether or not to spawn display-configured extra hit particles. Disabling this keeps the basic block hit particles.")
+            client.hitParticleMaxDistance = cfg.getInt("HitParticleMaxDistance", "render", 64, 0, Int.MAX_VALUE, "The farthest distance to spawn extra hit particles, 0 means always spawn.")
+            client.experimentalScopeLens = cfg.getBoolean("EnableExperimentalScopeLens", "render", true, "Experimental screen-space scope lens pass (distortion / aberration / vignette / tint / night & thermal vision).")
+            // S7 基线补齐（上游 1.2.0 配置键，默认值抄上游）：
+            client.autoSelectGunSmithTableFilter = cfg.getBoolean("AutoSelectGunSmithTableFilter", "render", true, "Whether or not to automatically select the gun smith table's held item filter when opening it with a gun, attachment or ammo in main hand.")
+            client.enableLazyClientAssetLoad = cfg.getBoolean("EnableLazyClientAssetLoad", "render", true, "Upstream builds heavy client assets on demand; 1.12 loads everything eagerly, so this key is recorded for config compatibility and has no effect.")
+            client.firstPersonAnimationSoundTracking = cfg.getBoolean("FirstPersonAnimationSoundTracking", "render", false, "Use a non-relative entity-tracking world sound source for first-person animation keyframe sounds. Recorded for config compatibility; 1.12 uses its own sound positioning.")
+            client.renderThirdPersonOffhandAndHotbarGun = cfg.getBoolean("RenderThirdPersonOffhandAndHotbarGun", "render", true, "Render holstered guns on other players' bodies (offhand_show / hotbar_show from gun display) in third person.")
+            client.scopeThermalEnable = cfg.getBoolean("EnableScopeThermal", "render", true, "Whether thermal scope vision modes are allowed. Disabling this makes thermal scopes fall back to normal vision.")
             client.bulletHoleParticleLife = cfg.getInt("BulletHoleParticleLife", "render", 400, 0, Int.MAX_VALUE, "The existence time of bullet hole particles, in tick.")
             client.bulletHoleParticleFadeThreshold = cfg.getFloat("BulletHoleParticleFadeThreshold", "render", 0.98f, 0.0f, 1.0f, "The threshold for fading out when rendering bullet hole particles.").toDouble()
             client.crosshairType = cfg.getString("CrosshairType", "render", "DOT_1", "The crosshair when holding a gun.")
@@ -315,12 +387,13 @@ internal object LegacyConfigManager {
             client.headShotDebugHitbox = cfg.getBoolean("HeadShotDebugHitbox", "render", false, "Whether or not to display the head shot hitbox.")
             client.gunHudEnable = cfg.getBoolean("GunHUDEnable", "render", true, "Whether or not to display the gun HUD.")
             client.killAmountEnable = cfg.getBoolean("KillAmountEnable", "render", true, "Whether or not to display the kill amount.")
-            client.killAmountDurationSecond = cfg.getFloat("KillAmountDurationSecond", "render", 3.0f, 0.0f, 600.0f, "The duration of the kill amount, in second.").toDouble()
+            client.killAmountDurationSecond = cfg.getFloat("KillAmountDurationSecond", "render", 3.0f, 0.0f, Float.MAX_VALUE, "The duration of the kill amount, in second.").toDouble()
             client.targetRenderDistance = cfg.getInt("TargetRenderDistance", "render", 128, 0, Int.MAX_VALUE, "The farthest render distance of the target, including minecarts type.")
             client.firstPersonBulletTracerEnable = cfg.getBoolean("FirstPersonBulletTracerEnable", "render", true, "Whether or not to render first person bullet trail.")
             client.disableInteractHudText = cfg.getBoolean("DisableInteractHudText", "render", false, "Disable the interact HUD text in the center of the screen.")
             client.damageCounterResetTime = cfg.getInt("DamageCounterResetTime", "render", 2000, 10, Int.MAX_VALUE, "Max time the damage counter will reset.")
             client.disableMovementAttributeFov = cfg.getBoolean("DisableMovementAttributeFov", "render", true, "Disable the FOV effect from the movement speed attribute while holding a gun.")
+            client.gunHurtBobMultiplier = cfg.getFloat("GunHurtBobMultiplier", "render", 0.1f, 0.0f, 1.0f, "First-person vanilla hurt tilt multiplier while holding a gun in the main hand. 0 disables it, 1 preserves vanilla strength.")
             client.enableTaczIdInTooltip = cfg.getBoolean("EnableTaczIdInTooltip", "render", true, "Enable the display of the TACZ ID in the tooltip when advanced tooltip is enabled.")
             client.enableCameraRecoil = cfg.getBoolean("EnableCameraRecoil", "render", true, "Apply recoil to the player camera. Disable to A/B test recoil changes.")
             client.enableIronZoomFovFallback = cfg.getBoolean("EnableIronZoomFovFallback", "render", true, "Use the scalar fov fallback for iron sights. Disable to A/B test FOV handling.")
@@ -341,10 +414,13 @@ internal object LegacyConfigManager {
         serverConfig = cfg
         try {
             cfg.load()
-            server.interactKeyWhitelistBlocks = cfg.getStringList(
-                "InteractKeyWhitelistBlocks", "interact_key", emptyArray(),
-                "These whitelist blocks can be interacted with when the interact key is pressed."
-            ).toList()
+            server.interactKeyWhitelistBlocks = resolveInteractKeyWhitelistBlocks(
+                cfg.getStringList(
+                    "InteractKeyWhitelistBlocks", "interact_key", DEFAULT_INTERACT_KEY_WHITELIST_BLOCKS.toTypedArray(),
+                    "These whitelist blocks can be interacted with when the interact key is pressed. " +
+                        "Empty list falls back to the built-in defaults (upstream tacz:interact_key/whitelist tacz entries)."
+                ).toList(),
+            )
             server.interactKeyWhitelistEntities = cfg.getStringList(
                 "InteractKeyWhitelistEntities", "interact_key", emptyArray(),
                 "These whitelist entities can be interacted with when the interact key is pressed."
@@ -387,10 +463,80 @@ internal object LegacyConfigManager {
                 "EnableCrawl", "misc", true,
                 "Whether or not players are allowed to use the crawl feature."
             )
+            server.enableCrawlWithoutGun = cfg.getBoolean(
+                "EnableCrawlWithoutGun", "misc", true,
+                "Allow crawling without holding a gun (upstream default true)."
+            )
+            server.crawlMaxUpAngle = cfg.getFloat(
+                "CrawlMaxUpAngle", "misc", 45.0f, 0.0f, 90.0f,
+                "Maximum upward look angle in degrees while crawling."
+            ).toDouble()
+            server.crawlMaxDownAngle = cfg.getFloat(
+                "CrawlMaxDownAngle", "misc", 30.0f, 0.0f, 90.0f,
+                "Maximum downward look angle in degrees while crawling."
+            ).toDouble()
+            server.useHipFireInaccuracyWhileAirborne = cfg.getBoolean(
+                "UseHipFireInaccuracyWhileAirborne", "misc", false,
+                "Use hip-fire inaccuracy instead of ADS inaccuracy while airborne."
+            )
+            server.enableGunSoundAnger = cfg.getBoolean(
+                "EnableGunSoundAnger", "misc", true,
+                "Gunshots anger nearby mobs unless a silencer is installed."
+            )
+            server.gunSoundNeutralMobAngerDistance = cfg.getInt(
+                "GunSoundNeutralMobAngerDistance", "misc", 24, 0, 64,
+                "Base anger radius for neutral mobs."
+            )
+            server.gunSoundHostileMobAngerDistance = cfg.getInt(
+                "GunSoundHostileMobAngerDistance", "misc", 32, 0, 64,
+                "Base anger radius for hostile mobs."
+            )
+            server.maxGunSoundMobAngerDistance = cfg.getInt(
+                "MaxGunSoundMobAngerDistance", "misc", 64, 1, 64,
+                "Hard cap of the anger radius after multipliers."
+            )
+            server.ignoreTeamFriendlyFire = cfg.getBoolean(
+                "IgnoreTeamFriendlyFire", "misc", false,
+                "Bullets pass through teammates without consuming pierce."
+            )
+            server.destroyBlocks = cfg.getStringList(
+                "DestroyBlocks", "misc", arrayOf("#forge:glass", "#forge:glass_panes"),
+                "Blocks bullets can destroy; # prefix means ore dictionary / tag."
+            ).toList()
+            server.destroyBlockHardnessThreshold = cfg.getFloat(
+                "DestroyBlockHardnessThreshold", "misc", 1.0f, 0.0f, Float.MAX_VALUE,
+                "Only blocks with hardness below this threshold can be destroyed."
+            ).toDouble()
+            server.enableBulletDamageIgnoreList = cfg.getBoolean(
+                "EnableBulletDamageIgnoreList", "misc", false,
+                "Enable the bullet damage ignore list."
+            )
+            server.bulletDamageIgnoreList = cfg.getStringList(
+                "BulletDamageIgnoreList", "misc",
+                arrayOf("minecraft:painting", "minecraft:item_frame", "minecraft:glow_item_frame"),
+                "Entities bullets ignore when the ignore list is enabled."
+            ).toList()
+            server.bulletHitBlockEffectSendDistance = cfg.getInt(
+                "BulletHitBlockEffectSendDistance", "misc", 128, 0, Int.MAX_VALUE,
+                "Max distance for sending block hit effects to clients."
+            )
+            server.gunPegboardWhitelistItems = cfg.getStringList(
+                "GunPegboardWhitelistItems", "misc", emptyArray(),
+                "Items allowed on pegboards; empty means allow all."
+            ).toList()
+            server.gunPegboardBlacklistItems = cfg.getStringList(
+                "GunPegboardBlacklistItems", "misc", emptyArray(),
+                "Items never allowed on pegboards."
+            ).toList()
             server.enableTableFilter = cfg.getBoolean(
                 "EnableDefaultGunSmithTableFilter", "misc", true,
                 "Enable the recipe limit of the default gunsmith table or not."
             )
+            // S7 基线补齐（上游 1.2.0 配置键；上游已标记 Deprecated. Use vanilla server resource pack）。
+            server.clientGunPackDownloadUrls = cfg.getStringList(
+                "ClientGunPackDownloadUrls", "misc", emptyArray(),
+                "Deprecated. Use vanilla server resource pack. Recorded for config compatibility."
+            ).toList()
             server.serverShootNetworkCheck = cfg.getBoolean(
                 "ServerShootNetworkCheck", "misc", true,
                 "Do server-side network checks while shooting or not."
@@ -414,5 +560,7 @@ internal object LegacyConfigManager {
             blockBlacklist = server.interactKeyBlacklistBlocks,
             entityBlacklist = server.interactKeyBlacklistEntities,
         )
+        // S5.3 审计 §22：挂板白/黑名单此前无调用点（配置键死键），随派生视图统一刷新。
+        com.tacz.legacy.common.item.LegacyGunPegboardItemConfigRead.init()
     }
 }

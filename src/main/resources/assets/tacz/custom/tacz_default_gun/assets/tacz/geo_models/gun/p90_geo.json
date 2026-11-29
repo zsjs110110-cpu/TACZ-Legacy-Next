@@ -3471,7 +3471,7 @@
 				{
 					"name": "scope_pos",
 					"parent": "positioning2",
-					"pivot": [0, 11.9375, 3]
+					"pivot": [0, 12.07813, 3]
 				},
 				{
 					"name": "shell",
@@ -3548,7 +3548,7 @@
 				{
 					"name": "fixed",
 					"parent": "positioning",
-					"pivot": [1.5, 8, 6.375],
+					"pivot": [1.5, 7.25, 1.875],
 					"rotation": [0, 90, 0]
 				},
 				{
@@ -3558,7 +3558,7 @@
 				{
 					"name": "idle_view",
 					"parent": "view",
-					"pivot": [2.25, 13.25, 15]
+					"pivot": [2.25, 13.25, 16]
 				},
 				{
 					"name": "iron_view",
@@ -3569,7 +3569,7 @@
 					"name": "refit_view",
 					"parent": "view",
 					"pivot": [24, 9, 3],
-					"rotation": [0, 90, 0]
+					"rotation": [0, 89.9, 0]
 				},
 				{
 					"name": "refit_muzzle_view",

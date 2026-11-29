@@ -11,6 +11,9 @@ import java.util.function.Supplier;
 
 public class AnimationController {
     protected final ArrayList<ObjectAnimationRunner> currentRunners = new ArrayList<>();
+
+    // CL06：所有 runner 本帧累积的粒子请求
+    private final java.util.ArrayList<ParticleEffectData> pendingParticles = new java.util.ArrayList<>();
     protected final ArrayList<Boolean> blending = new ArrayList<>();
     private final AnimationListenerSupplier listenerSupplier;
     private final ArrayList<Queue<AnimationPlan>> animationQueue = new ArrayList<>();
@@ -122,6 +125,39 @@ public class AnimationController {
         this.updatingTrackArray = updatingTrackArray;
     }
 
+    /** CL06：取出本帧动画 particle_effects 通道累积的粒子请求并清空。 */
+    public java.util.List<ParticleEffectData> consumePendingParticles() {
+        if (pendingParticles.isEmpty()) {
+            return java.util.Collections.emptyList();
+        }
+        java.util.List<ParticleEffectData> result = new java.util.ArrayList<>(pendingParticles);
+        pendingParticles.clear();
+        return result;
+    }
+
+    /**
+     * CL06：收集所有动画原型里 particle_effects 引用的 locator 骨骼名。
+     * 渲染端据此预缓存骨骼矩阵，避免首次触发时退回枪口位置。
+     */
+    public java.util.List<String> collectParticleLocators() {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (ObjectAnimation animation : prototypes.values()) {
+            if (animation == null) {
+                continue;
+            }
+            ObjectAnimationParticleChannel channel = animation.getParticleChannel();
+            if (channel == null || channel.content == null || channel.content.keyframeLocator == null) {
+                continue;
+            }
+            for (String locator : channel.content.keyframeLocator) {
+                if (locator != null && !locator.isEmpty()) {
+                    names.add(locator);
+                }
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
     synchronized public void update() {
         if (updatingTrackArray != null) {
             for (Integer track : updatingTrackArray) {
@@ -154,6 +190,13 @@ public class AnimationController {
                 runner.updateSoundOnly();
             } else {
                 runner.update(blend);
+            }
+        }
+        // CL06：汇入 runner 本帧跨过关键帧的粒子请求（渲染端 consumePendingParticles 排空）
+        if (runner.isRunning() || runner.isHolding() || runner.isPausing() || runner.isTransitioning()) {
+            pendingParticles.addAll(runner.consumeParticleEvents());
+            if (runner.getTransitionTo() != null) {
+                pendingParticles.addAll(runner.getTransitionTo().consumeParticleEvents());
             }
         }
         if (runner.getTransitionTo() != null) {

@@ -11,6 +11,7 @@ import com.tacz.legacy.client.model.functional.ShellRender;
 import com.tacz.legacy.client.resource.GunDisplayInstance;
 import com.tacz.legacy.client.resource.pojo.display.gun.ShellEjection;
 import com.tacz.legacy.common.resource.BoltType;
+import com.tacz.legacy.common.resource.ChargeData;
 import com.tacz.legacy.common.resource.GunCombatData;
 import com.tacz.legacy.common.resource.GunDataAccessor;
 import net.minecraft.client.Minecraft;
@@ -25,6 +26,7 @@ import org.joml.Vector3f;
 import org.luaj.vm2.LuaTable;
 
 import javax.annotation.Nullable;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
 
@@ -87,6 +89,10 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
             if (fireMode == FireMode.BURST && gunData.getBurstMinInterval() > 0) {
                 return Math.max((long) (gunData.getBurstMinInterval() * 1000f), 0L);
             }
+            // CL04：与实射冷却共用同一计算（配件 rpm modifier + heat 倍率 + 模式调整）
+            if (iGun != null) {
+                return Math.max(gunData.getShootIntervalMs(currentGunItem, iGun, fireMode), 0L);
+            }
             return Math.max(gunData.getShootIntervalMs(), 0L);
         }
         return 0L;
@@ -97,7 +103,7 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
     }
 
     public long getCurrentTimestamp() {
-        return System.currentTimeMillis();
+        return com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis();
     }
 
     public void adjustClientShootInterval(long alpha) {
@@ -110,7 +116,8 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
 
     public int getMaxAmmoCount() {
         if (gunData != null) {
-            return gunData.getAmmoAmount();
+            // CL05：有效弹匣容量（含扩容配件），与换弹/服务端容量计算同源
+            return GunDataAccessor.getAmmoCapacityWithAttachment(currentGunItem);
         }
         return 0;
     }
@@ -278,6 +285,56 @@ public class GunAnimationStateContext extends ItemAnimationStateContext {
         } catch (IllegalArgumentException ignored) {
         }
         return "tacz:empty";
+    }
+
+    /**
+     * 获取当前的蓄力进度（S3.5，对齐上游 GunAnimationStateContext#getChargeProgress）。
+     *
+     * @return 当前的蓄力进度
+     */
+    public float getChargeProgress() {
+        return processGunOperator(operator -> operator.getDataHolder().chargeProgress).orElse(0f);
+    }
+
+    /**
+     * 获取当前枪械的最大蓄力值（S3.5，对齐上游 getMaxCharge：
+     * GunData.getChargeData(fireMode).getMaxCharge()，无蓄力数据返回 0）。
+     *
+     * @return 当前枪械的最大蓄力值
+     */
+    public float getMaxCharge() {
+        ChargeData chargeData = currentChargeData();
+        return chargeData != null ? chargeData.getMaxCharge() : 0f;
+    }
+
+    /**
+     * 获取当前枪械的蓄力触发阈值（仅 hold 模式有效）（S3.5，对齐上游 getChargeThreshold）。
+     *
+     * @return 当前枪械的蓄力触发阈值
+     */
+    public float getChargeThreshold() {
+        ChargeData chargeData = currentChargeData();
+        return chargeData != null ? chargeData.getFireThreshold() : 0f;
+    }
+
+    /** 当前开火模式对应的蓄力数据（本侧 GunCombatData#chargeData 是 Map<FireMode, ChargeData>）。 */
+    @Nullable
+    private ChargeData currentChargeData() {
+        if (gunData == null || iGun == null) {
+            return null;
+        }
+        Map<FireMode, ChargeData> chargeDataMap = gunData.getChargeData();
+        return chargeDataMap != null ? chargeDataMap.get(iGun.getFireMode(currentGunItem)) : null;
+    }
+
+    /**
+     * 获取当前是否正在蓄力（S3.5，对齐上游 isCharging：客户端蓄力射击路径
+     * LegacyClientPlayerGunBridge#processChargeShoot 维护 ShooterDataHolder.isCharging）。
+     *
+     * @return 当前是否正在蓄力
+     */
+    public boolean isCharging() {
+        return processGunOperator(operator -> operator.getDataHolder().isCharging).orElse(false);
     }
 
     public float getHeatProgress() {

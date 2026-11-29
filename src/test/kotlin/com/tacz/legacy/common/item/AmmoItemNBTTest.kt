@@ -139,4 +139,28 @@ class AmmoItemNBTTest {
         boxItem.setAmmoCount(stack, 50)
         assertEquals(Int.MAX_VALUE, boxItem.getAmmoCount(stack))
     }
+
+    @Test
+    fun `AmmoBoxItem setCreative true means all type and tags are exclusive`() {
+        // API-01：true=全类型创造盒；再写 false=普通创造盒，两者标签互斥。
+        val boxItem = AmmoBoxItem()
+        val stack = ItemStack(boxItem)
+        boxItem.setCreative(stack, true)
+        assertTrue(boxItem.isAllTypeCreative(stack))
+        assertFalse(boxItem.isCreative(stack))
+        boxItem.setCreative(stack, false)
+        assertTrue(boxItem.isCreative(stack))
+        assertFalse(boxItem.isAllTypeCreative(stack))
+    }
+
+    @Test
+    fun `AmmoBoxItem setAmmoLevel only clamps lower bound`() {
+        // API-01：上游 Math.max(level, 0)，不把高等级截断到钻石。
+        val boxItem = AmmoBoxItem()
+        val stack = ItemStack(boxItem)
+        boxItem.setAmmoLevel(stack, -3)
+        assertEquals(0, boxItem.getAmmoLevel(stack))
+        boxItem.setAmmoLevel(stack, 9)
+        assertEquals(9, boxItem.getAmmoLevel(stack))
+    }
 }

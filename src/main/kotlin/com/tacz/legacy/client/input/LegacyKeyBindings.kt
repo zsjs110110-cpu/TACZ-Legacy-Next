@@ -16,8 +16,12 @@ internal object LegacyKeyBindings {
     internal val FIRE_SELECT: KeyBinding = KeyBinding("key.tacz.fire_select.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_G, CATEGORY)
     internal val INSPECT: KeyBinding = KeyBinding("key.tacz.inspect.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_H, CATEGORY)
     internal val MELEE: KeyBinding = KeyBinding("key.tacz.melee.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_V, CATEGORY)
+    // INPUT-01：上游 ZoomKey 默认 V，仅在 ADS 时生效（与近战互斥，由桥分流）。
+    internal val ZOOM: KeyBinding = KeyBinding("key.tacz.zoom.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_V, CATEGORY)
     internal val INTERACT: KeyBinding = KeyBinding("key.tacz.interact.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_O, CATEGORY)
     internal val REFIT: KeyBinding = KeyBinding("key.tacz.refit.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_Z, CATEGORY)
+    // 施工图 S1：上游 CrawlKey 默认 KEY_C；按住/切换语义由 HoldToCrawl 配置决定。
+    internal val CRAWL: KeyBinding = KeyBinding("key.tacz.crawl.desc", KeyConflictContext.IN_GAME, Keyboard.KEY_C, CATEGORY)
 
     private var registered: Boolean = false
 
@@ -32,7 +36,9 @@ internal object LegacyKeyBindings {
         ClientRegistry.registerKeyBinding(FIRE_SELECT)
         ClientRegistry.registerKeyBinding(INSPECT)
         ClientRegistry.registerKeyBinding(MELEE)
+        ClientRegistry.registerKeyBinding(ZOOM)
         ClientRegistry.registerKeyBinding(INTERACT)
         ClientRegistry.registerKeyBinding(REFIT)
+        ClientRegistry.registerKeyBinding(CRAWL)
     }
 }

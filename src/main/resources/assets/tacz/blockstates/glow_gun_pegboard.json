@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "facing=north,shape=straight": { "model": "tacz:pegboard_dye/glow_gun_pegboard" },
+    "facing=north,shape=corner_left": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner" },
+    "facing=north,shape=corner_right": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 90 },
+    "facing=east,shape=straight": { "model": "tacz:pegboard_dye/glow_gun_pegboard", "y": 90 },
+    "facing=east,shape=corner_left": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 90 },
+    "facing=east,shape=corner_right": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 180 },
+    "facing=south,shape=straight": { "model": "tacz:pegboard_dye/glow_gun_pegboard", "y": 180 },
+    "facing=south,shape=corner_left": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 180 },
+    "facing=south,shape=corner_right": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 270 },
+    "facing=west,shape=straight": { "model": "tacz:pegboard_dye/glow_gun_pegboard", "y": 270 },
+    "facing=west,shape=corner_left": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner", "y": 270 },
+    "facing=west,shape=corner_right": { "model": "tacz:pegboard_dye/glow_gun_pegboard_corner" }
+  }
+}

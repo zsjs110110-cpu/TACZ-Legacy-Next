@@ -24,14 +24,28 @@ public class ServerMessageSyncBaseTimestamp : IMessage {
     public class Handler : IMessageHandler<ServerMessageSyncBaseTimestamp, IMessage?> {
         override fun onMessage(message: ServerMessageSyncBaseTimestamp, ctx: MessageContext): IMessage? {
             // 在网络线程上捕获当前时间，然后在主线程上更新
-            val receiveTimestamp = System.currentTimeMillis()
+            val received = com.tacz.legacy.common.foundation.LegacyGunClock.clientSnapshot()
+            val receiveThread = Thread.currentThread().name
             val mc = Minecraft.getMinecraft()
             mc.addScheduledTask {
                 val player = mc.player ?: return@addScheduledTask
                 val operator = com.tacz.legacy.api.entity.IGunOperator.fromLivingEntity(player)
-                operator.getDataHolder().baseTimestamp = receiveTimestamp
+                val applied = com.tacz.legacy.common.foundation.LegacyGunClock.clientSnapshot()
+                // §60：网络线程捕获可能早于首次 WorldLoad 的 epoch reset（实测 epoch=0 捕获、epoch=1 落地）。
+                // 旧 epoch 的 base 会让之后所有相对时间戳为负并触发服务端首发 COOL_DOWN，必须弃用。
+                val applyBase = com.tacz.legacy.common.foundation.LegacyGunClock.resolveHandshakeBase(
+                    received.timestamp,
+                    received.epoch,
+                    applied.epoch,
+                    applied.timestamp,
+                )
+                operator.getDataHolder().rebaseTimestamp(applyBase)
                 LegacyClientShootCoordinator.resetTiming()
-                TACZLegacy.logger.debug("Sync client baseTimestamp: {}", receiveTimestamp)
+                TACZLegacy.logger.debug(
+                    "Sync client baseTimestamp: receiveTimestamp={} receiveEpoch={} applyEpoch={} applyNow={} applyBase={} receiveThread={} applyThread={}",
+                    received.timestamp, received.epoch, applied.epoch, applied.timestamp, applyBase,
+                    receiveThread, Thread.currentThread().name,
+                )
             }
             // 立即回复确认（在网络线程上）
             TACZNetworkHandler.sendToServer(ClientMessageSyncBaseTimestamp())

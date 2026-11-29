@@ -17,25 +17,13 @@ import net.minecraft.util.math.MathHelper
  * 2. 相机朝向确定后，在 `EntityViewRenderEvent.CameraSetup` 里叠加缩放后的倾斜
  *    （见 `TACZCameraRecoilHandler#onCameraSetup`）。
  *
- * 只保留 roll 分量，与上游的形态差异说明：上游是 `YP(-y) XP(-z*14) YP(y)`，
- * 其中 y 来自 `LivingEntity#getHurtDir()`——1.20 用 `ClientboundHurtAnimationPacket`
- * 把这个"受击方向"同步给客户端。1.12.2 **没有对应的同步包**：
+ * 只保留 pitch 分量（CL19 决策：按上游 X 轴点头，废弃旧版 Z 轴侧倾）。
+ * 上游是 `YP(-y) XP(-z*14) YP(y)`，其中 y 来自 `LivingEntity#getHurtDir()`——
+ * 1.20 用 `ClientboundHurtAnimationPacket` 把这个"受击方向"同步给客户端。1.12.2 **没有对应的同步包**：
  * `EntityLivingBase.attackedAtYaw` 只在服务端 `attackEntityFrom` 里赋值，
  * 客户端的 `handleStatusUpdate`（受伤状态包）反而会把它清成 0，
  * 所以客户端读到的永远是 0，按上游公式算出的 y 恒为 0，共轭项退化掉，
- * 剩下的就是一个纯倾斜量。
- *
- * 为什么这份倾斜正好可以塞进 `CameraSetup.roll`（不是"近似"，是同一个旋转）：
- * 这里容易想反，写清楚。`GlStateManager.rotate` 是后乘（`M = M * R`），
- * `setupCameraTransform` 先 `loadIdentity` 再调 `hurtCameraEffect`，随后 `orientCamera`
- * 继续后乘，最终 `M = R_hurt * R_bob * R_orient`。顶点先被 `R_orient` 转到相机系，
- * 所以**最先 push 的 `R_hurt` 反而是最外层**——`hurtCameraEffect` 里的
- * `rotate(-f2, Y) / rotate(-f*14, Z) / rotate(f2, Y)` 作用在**视空间**，
- * 中间那一项就是绕相机自身 Z 轴（`0, 0, 1`）转 `-f*14` 度。
- * 而 Forge 的 `CameraSetup` 在 `orientCamera` 里是 `rotate(event.getRoll(), 0, 0, 1)`
- * 后接 pitch / yaw，`R_roll` 与 `R_hurt` 落在同一个轴、同一个位置，
- * 两者的角度直接相加。所以 y=0 时把 `-sin(p⁴π)*mult*14` 加到 `event.roll` 上，
- * 就是在复现原版那个旋转，只是幅度换成枪包倍率。
+ * 剩下的就是绕相机 X 轴的点头量（-z*14），直接叠加到 CameraSetup.pitch。
  */
 public object GunHurtBobTweak {
     private const val HURT_WINDOW_MS = 500L
@@ -53,7 +41,7 @@ public object GunHurtBobTweak {
      */
     @JvmStatic
     public fun markTimestamp(tweakMultiplier: Float) {
-        hurtByGunTimeStamp = System.currentTimeMillis()
+        hurtByGunTimeStamp = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis()
         lastTweakMultiplier = tweakMultiplier
     }
 
@@ -63,10 +51,20 @@ public object GunHurtBobTweak {
      * 供 `EntityRendererMixin` 判断是否要抑制原版受伤晃动。
      */
     @JvmStatic
-    public fun isActive(): Boolean = System.currentTimeMillis() - hurtByGunTimeStamp <= HURT_WINDOW_MS
+    public fun isActive(): Boolean = com.tacz.legacy.common.foundation.LegacyGunClock.clientNowMillis() - hurtByGunTimeStamp <= HURT_WINDOW_MS
 
     /**
-     * 需要叠加到相机 roll 上的角度（单位：度），null 表示不接管。
+     * DATA-16：持枪第一人称原版受伤倾斜倍率（上游 GunHurtBobMultiplier，默认 0.1）。
+     * 非枪击受伤（摔落/近战等）走这条缩放路径；枪击受伤仍由 computePitchDegrees 接管。
+     */
+    @JvmStatic
+    public fun vanillaTiltMultiplier(): Float {
+        val value = com.tacz.legacy.common.config.LegacyConfigManager.client.gunHurtBobMultiplier
+        return if (value.isFinite()) value.coerceIn(0f, 1f) else 0.1f
+    }
+
+    /**
+     * 需要叠加到相机 pitch 上的角度（单位：度），null 表示不接管。
      *
      * 返回 null 的三种情况：不在"被枪击中"窗口内、受伤进度已走完（此时原版晃动
      * 同样不产生位移）、或受伤计时尚未初始化。
@@ -75,7 +73,7 @@ public object GunHurtBobTweak {
      * `maxHurtTime` 归一化，从 1 递减到 0，峰值出现在 progress = 0.5^(1/4) ≈ 0.84。
      */
     @JvmStatic
-    public fun computeRollDegrees(player: EntityPlayerSP, partialTicks: Float): Float? {
+    public fun computePitchDegrees(player: EntityPlayerSP, partialTicks: Float): Float? {
         if (!isActive()) {
             return null
         }

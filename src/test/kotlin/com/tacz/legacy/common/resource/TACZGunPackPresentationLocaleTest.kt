@@ -9,7 +9,7 @@ import java.util.Locale
 class TACZGunPackPresentationLocaleTest {
     @After
     fun tearDown() {
-        TACZGunPackPresentation.setCurrentLanguageCodeResolverForTests(null)
+        TACZGunPackPresentation.setClientLanguageCodeResolver(null)
     }
 
     @Test
@@ -21,7 +21,7 @@ class TACZGunPackPresentationLocaleTest {
 
     @Test
     fun `localized text defaults to current minecraft language`() {
-        TACZGunPackPresentation.setCurrentLanguageCodeResolverForTests { "zh_cn" }
+        TACZGunPackPresentation.setClientLanguageCodeResolver { "zh_cn" }
         val snapshot = TACZRuntimeSnapshot.EMPTY.copy(
             translations = mapOf(
                 "en_us" to mapOf("demo.gun.name" to "Demo Rifle"),

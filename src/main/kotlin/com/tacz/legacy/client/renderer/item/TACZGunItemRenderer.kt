@@ -10,14 +10,14 @@ import com.tacz.legacy.client.model.bedrock.BedrockPart
 import com.tacz.legacy.client.model.functional.BeamRenderer
 import com.tacz.legacy.client.model.functional.MuzzleFlashRender
 import com.tacz.legacy.client.model.functional.ShellRender
+import com.tacz.legacy.client.renderer.LegacyRenderDistance
 import com.tacz.legacy.client.renderer.bloom.TACZBloomBridge
 import com.tacz.legacy.client.resource.TACZClientAssetManager
 import com.tacz.legacy.client.resource.GunDisplayInstance
 import com.tacz.legacy.client.resource.pojo.TransformScale
 import com.tacz.legacy.client.resource.pojo.display.gun.GunDisplay
 import com.tacz.legacy.client.resource.pojo.display.gun.GunTransform
-import com.tacz.legacy.common.resource.TACZGunPackPresentation
-import com.tacz.legacy.common.resource.TACZGunPackRuntimeRegistry
+import com.tacz.legacy.common.item.LegacyRuntimeTooltipSupport
 import com.tacz.legacy.common.resource.TACZMissingIdReporter
 import net.minecraft.client.Minecraft
 import net.minecraft.client.renderer.GlStateManager
@@ -48,6 +48,21 @@ import java.nio.FloatBuffer
  */
 @SideOnly(Side.CLIENT)
 internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
+    // Only the exact stack submitted by a dedicated mount gets a 3D FIXED pass.
+    // Item frames and other callers of vanilla FIXED retain their existing behavior.
+    private data class MountRender(val stack: ItemStack, val scale: Float)
+    private val mountedStack = ThreadLocal<MountRender>()
+
+    internal fun renderMountedItem(stack: ItemStack, scale: Float = 1f) {
+        val previous = mountedStack.get()
+        mountedStack.set(MountRender(stack, scale))
+        try {
+            Minecraft.getMinecraft().renderItem.renderItem(stack, ItemCameraTransforms.TransformType.FIXED)
+        } finally {
+            if (previous == null) mountedStack.remove() else mountedStack.set(previous)
+        }
+    }
+
     private val SLOT_MODEL = SlotModel()
     private val POSITIONING_MATRIX_BUFFER: FloatBuffer = BufferUtils.createFloatBuffer(16)
 
@@ -59,10 +74,10 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         val item = stack.item
         if (item !is IGun) return
 
-        val snapshot = TACZGunPackRuntimeRegistry.getSnapshot()
         val gunId = item.getGunId(stack)
 
-        val displayId = TACZGunPackPresentation.resolveGunDisplayId(snapshot, gunId)
+        // API-07：物品级 GunDisplayId 覆盖（含非法/未加载回退），与第一人称/动画/HUD 同源。
+        val displayId = LegacyRuntimeTooltipSupport.resolveGunDisplayId(stack, item)
             ?: run {
                 // D-5：远程客户端"枪不可见"最常见的原因是数据没同步到，这里必须留一条可归因的日志
                 TACZMissingIdReporter.report("gun display", gunId, "gun item renderer")
@@ -99,7 +114,10 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
 
         // Item presentation contexts → flat slot texture
         if (TACZPerspectiveAwareBakedModel.isItemPresentationContext(transformType)) {
-            renderSlotTexture(display)
+            val mounted = mountedStack.get()?.takeIf { transformType == ItemCameraTransforms.TransformType.FIXED && it.stack === stack }
+            if (mounted == null || !renderGunModel(stack, display, displayInstance, mounted.scale)) {
+                renderSlotTexture(display)
+            }
             return
         }
 
@@ -113,8 +131,16 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         Minecraft.getMinecraft().textureManager.bindTexture(registeredSlot)
 
         GlStateManager.pushMatrix()
-        GlStateManager.translate(0.5f, 1.5f, 0.5f)
-        GlStateManager.rotate(180f, 0f, 0f, 1f)
+        // GUI 矩阵带竖直翻转需 Z180 抵消；FIXED（挂板/展示柜）无翻转，任何 180° 旋转都会留面内旋转/镜像，
+        // 只做平移把四边形落进 [0,1] 物品空间（双面四边形由背面剔除自选朝向面）。
+        if (TACZPerspectiveAwareBakedModel.getCurrentTransformType() == ItemCameraTransforms.TransformType.FIXED) {
+            // 世界展示无 GUI 的竖直翻转：只平移落进 [0,1] 物品空间。残留取向差（相对 GUI 图标竖直翻转）
+            // 源于 SlotModel 双面 UV 结构，归 S7 视觉批（上游板面为 3D 枪模，平面图标本属 A 类偏差）。
+            GlStateManager.translate(0.5f, -0.5f, 0.5f)
+        } else {
+            GlStateManager.translate(0.5f, 1.5f, 0.5f)
+            GlStateManager.rotate(180f, 0f, 0f, 1f)
+        }
 
         // GUI 中的槽位贴图是平面图标，应与原版 2D 物品一样不受光照影响，否则会显得发暗
         if (TACZPerspectiveAwareBakedModel.getCurrentTransformType() == ItemCameraTransforms.TransformType.GUI) {
@@ -138,10 +164,30 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         GlStateManager.popMatrix()
     }
 
-    private fun renderGunModel(stack: ItemStack, display: GunDisplay, displayInstance: GunDisplayInstance?) {
-        val textureLocation: ResourceLocation = displayInstance?.modelTexture ?: display.modelTexture ?: return
-        val registeredTexture: ResourceLocation = TACZClientAssetManager.getTextureLocation(textureLocation) ?: return
+    private fun renderGunModel(
+        stack: ItemStack,
+        display: GunDisplay,
+        displayInstance: GunDisplayInstance?,
+        mountScale: Float? = null,
+    ): Boolean {
         val transformType = TACZPerspectiveAwareBakedModel.getCurrentTransformType()
+
+        // S4.3：LOD 运行时切换——第三人称（本 TEISR 的 3D 渲染上下文）且 LodModel 就绪、
+        // 距离超过 GunLodRenderDistance 时走 LOD 模型。掉落/展示走平面槽位贴图（renderByItem 早退）、
+        // GUI 预览不经 TEISR，均不受影响；本地玩家 F5 第三人称的相机距离近，天然走高模。
+        val lodModel = displayInstance?.lodModel
+        val lodRegisteredTexture = if (lodModel != null) TACZClientAssetManager.getTextureLocation(lodModel.texture) else null
+        val useLod = transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND &&
+            lodModel != null &&
+            lodRegisteredTexture != null &&
+            !LegacyRenderDistance.inRenderHighPolyModelDistance()
+
+        val registeredTexture: ResourceLocation = if (useLod) {
+            lodRegisteredTexture!!
+        } else {
+            val textureLocation: ResourceLocation = displayInstance?.modelTexture ?: display.modelTexture ?: return false
+            TACZClientAssetManager.getTextureLocation(textureLocation) ?: return false
+        }
         val beamRenderContext = when (transformType) {
             ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND -> BeamRenderer.RenderContext.THIRD_PERSON_RIGHT_HAND
             ItemCameraTransforms.TransformType.FIRST_PERSON_LEFT_HAND,
@@ -149,10 +195,14 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
             else -> BeamRenderer.RenderContext.NONE
         }
 
-        val runtimeModel = displayInstance?.gunModel
+        val runtimeModel: BedrockGunModel? = if (useLod) {
+            lodModel!!.model
+        } else {
+            displayInstance?.gunModel
+        }
         val fallbackModel = if (runtimeModel == null) {
-            val modelLocation: ResourceLocation = display.modelLocation ?: return
-            val modelData = TACZClientAssetManager.getModel(modelLocation) ?: return
+            val modelLocation: ResourceLocation = display.modelLocation ?: return false
+            val modelData = TACZClientAssetManager.getModel(modelLocation) ?: return false
             BedrockModel(modelData.pojo, modelData.version)
         } else {
             null
@@ -164,6 +214,13 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         Minecraft.getMinecraft().textureManager.bindTexture(registeredTexture)
 
         GlStateManager.pushMatrix()
+        if (mountScale != null) {
+            // Bedrock guns point along Z. Align them with the mount plane before its configured roll.
+            GlStateManager.translate(0.5f, 0.5f, 0.5f)
+            GlStateManager.rotate(-90f, 0f, 1f, 0f)
+            GlStateManager.scale(mountScale, mountScale, mountScale)
+            GlStateManager.translate(-0.5f, -0.5f, -0.5f)
+        }
         GlStateManager.translate(0.5f, 2.0f, 0.5f)
         GlStateManager.scale(-1f, -1f, 1f)
 
@@ -198,6 +255,7 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
             runtimeModel.renderHand = false
             // 第三人称不经过 FirstPersonRenderGunEvent，枪口火焰的 display 配置必须在这里补上，
             // 否则 MuzzleFlashRender.activeMuzzleFlash 仍为 null，即使 isSelf 为 true 也不会绘制。
+            // S4.4：RENEW 类型改走粒子式枪口焰（LegacyMuzzleParticles 世界粒子），跳过四边形火光。
             runtimeModel.muzzleFlashRender?.setActiveMuzzleFlash(display.muzzleFlash)
             // 该 TEISR 服务所有实例（含掉落枪与其他玩家的枪），因此不能无条件显示特效：
             // 只有「本地玩家第三人称手持的这把枪」才保留枪口火焰与弹壳，其余实例一律屏蔽，
@@ -207,29 +265,66 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
             val isLocalThirdPerson = transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND &&
                 localPlayer != null &&
                 (stack === localPlayer.heldItemMainhand || stack === localPlayer.heldItemOffhand)
+            // CL12：按"渲染栈实例 === 实体主手栈"匹配窗口内开火的射手（本地 F5 + 远端玩家）；
+            // 掉落物/展示框等无持有者匹配 → 不放行，特效不会画到无关枪械上。
+            val renderContextEntity = com.tacz.legacy.client.model.functional.MuzzleFlashRender.findRecentShotEntity(stack)
+                ?.takeIf { transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND }
+            val isTpTrackedGun = renderContextEntity != null
             val previousShellSelf = ShellRender.isSelf
             val previousMuzzleSelf = MuzzleFlashRender.isSelf
-            ShellRender.isSelf = isLocalThirdPerson
-            MuzzleFlashRender.isSelf = isLocalThirdPerson
+            val previousThirdPersonEntity = MuzzleFlashRender.getThirdPersonEntity()
+            ShellRender.isSelf = isLocalThirdPerson || isTpTrackedGun
+            // CL12：第三人称上下文实体（本机 F5 或远端持枪者），MuzzleFlashRender 据此选时间戳
+            MuzzleFlashRender.setThirdPersonEntity(renderContextEntity)
+            MuzzleFlashRender.isSelf = isLocalThirdPerson || (renderContextEntity != null && isTpTrackedGun)
             val previousBeamContext = BeamRenderer.pushRenderContext(beamRenderContext)
+            // S4.2：第三人称是静态物品渲染（动画走矩阵不改顶点），进入 VBO 上下文；
+            // 第一人称动画枪、GUI/展示等上下文不启用（上游只有 THIRD_PERSON/GROUND/FIXED 走 VBO）。
+            if (transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND) {
+                com.tacz.legacy.client.renderer.vbo.LegacyGunVboCache.begin()
+            }
+            // CL21：TextShow 只在第一人称手持上下文显示（第三人称/掉落/展示由 TextShowRender 自门控）。
+            runtimeModel.setFirstPersonHand(
+                transformType == ItemCameraTransforms.TransformType.FIRST_PERSON_LEFT_HAND ||
+                    transformType == ItemCameraTransforms.TransformType.FIRST_PERSON_RIGHT_HAND,
+            )
             try {
                 runtimeModel.render(stack)
-                captureBloomIfSupported(transformType, registeredTexture, runtimeModel) {
-                    runtimeModel.renderHand = false
-                    runtimeModel.renderBloom(stack)
+                if (transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND && renderContextEntity != null &&
+                    com.tacz.legacy.client.particle.LegacyMuzzleParticles.hasPendingSmoke(renderContextEntity)) {
+                    val path = runtimeModel.muzzleFlashPosPath
+                    if (path != null && path.isNotEmpty()) {
+                        GlStateManager.pushMatrix()
+                        try {
+                            path.forEach(BedrockPart::translateAndRotateAndScale)
+                            com.tacz.legacy.client.particle.RenewSmokeAnchor.consume(renderContextEntity, stack)
+                        } finally { GlStateManager.popMatrix() }
+                    }
+                }
+                // S4.3：LOD 是远距离简化渲染，跳过 bloom capture（省一次 pass；近处高模不受影响）
+                if (!useLod && mountScale == null) {
+                    captureBloomIfSupported(transformType, registeredTexture, runtimeModel) {
+                        runtimeModel.renderHand = false
+                        runtimeModel.renderBloom(stack)
+                    }
                 }
             } finally {
+                com.tacz.legacy.client.renderer.vbo.LegacyGunVboCache.end()
                 BeamRenderer.popRenderContext(previousBeamContext)
+                MuzzleFlashRender.setThirdPersonEntity(previousThirdPersonEntity)
                 ShellRender.isSelf = previousShellSelf
                 MuzzleFlashRender.isSelf = previousMuzzleSelf
+                runtimeModel.setFirstPersonHand(false)
             }
             runtimeModel.cleanAnimationTransform()
             runtimeModel.cleanCameraAnimationTransform()
         } else {
-            val staticModel = fallbackModel ?: return
+            val staticModel = fallbackModel ?: return false
             staticModel.render()
-            captureBloomIfSupported(transformType, registeredTexture, staticModel) {
-                staticModel.renderBloom()
+            if (mountScale == null) {
+                captureBloomIfSupported(transformType, registeredTexture, staticModel) {
+                    staticModel.renderBloom()
+                }
             }
         }
 
@@ -237,6 +332,7 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         GlStateManager.disableBlend()
         GlStateManager.disableRescaleNormal()
         GlStateManager.popMatrix()
+        return true
     }
 
     /**
@@ -298,38 +394,15 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         if (scale.x() == 0f || scale.y() == 0f || scale.z() == 0f) {
             return
         }
-        // 构建完整静态定位逆矩阵 I：沿骨骼链逐骨骼求逆（先反向旋转，再以模型单位反向平移 -pos/16）。
-        // 逆矩阵按 leaf→root 依次后置相乘，得到 I = Bn⁻¹ ··· B0⁻¹，等价于渲染时 root→node 累积变换的逆。
-        val inverse = Matrix4f()
-        for (index in nodePath.size - 1 downTo 0) {
-            val part = nodePath[index]
-            if (part.xRot != 0f) {
-                inverse.rotate(-part.xRot, 1f, 0f, 0f)
-            }
-            if (part.yRot != 0f) {
-                inverse.rotate(-part.yRot, 0f, 1f, 0f)
-            }
-            if (part.zRot != 0f) {
-                inverse.rotate(-part.zRot, 0f, 0f, 1f)
-            }
-            inverse.translate(-part.x / 16f, -part.y / 16f, -part.z / 16f)
-        }
-        // 定位与缩放均围绕 Y=1.5 锚点进行；待求逆的模型变换实为 T(-P)·B，其逆为 B⁻¹·T(P)。
-        // 缺少这一步会使无旋转时定位节点落到 Y=0（旧实现为 Y=1.5）。
-        inverse.translate(0f, 1.5f, 0f)
-        // 定位在模型本地单位求解，但随后会套用非均匀的显示缩放 S；平移与旋转不可交换，
-        // 因此需把 I 共轭到缩放坐标系 S·I·S⁻¹，使节点原点仍落在锚点处。
-        val scaleMatrix = Matrix4f().scale(scale)
-        val inverseScale = Matrix4f().scale(1f / scale.x(), 1f / scale.y(), 1f / scale.z())
-        val positioned = Matrix4f(scaleMatrix).mul(inverse).mul(inverseScale)
+        // A04：上游 SbmGunTransforms 语义对齐——anchor 定位到 bind 位置（不再消掉 bind 链），
+        // 动画增量由 M_full⁻¹ 抵消（上游外部视角本就无动画）。
+        // 完整推导与四象限 golden 见 LegacyPositioningMath 注释与单测。
+        val positioned = LegacyPositioningMath.buildPositioningMatrix(nodePath, scale)
 
-        // 保留 Y=1.5 高度枢轴
-        GlStateManager.translate(0f, 1.5f, 0f)
         POSITIONING_MATRIX_BUFFER.clear()
         positioned.get(POSITIONING_MATRIX_BUFFER)
         POSITIONING_MATRIX_BUFFER.rewind()
         GL11.glMultMatrix(POSITIONING_MATRIX_BUFFER)
-        GlStateManager.translate(0f, -1.5f, 0f)
     }
 
     private fun captureBloomIfSupported(

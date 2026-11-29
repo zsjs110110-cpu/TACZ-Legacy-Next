@@ -173,8 +173,8 @@ internal object LegacyRuntimeTooltipSupport {
         if (loadedGun != null && gunData != null && !isHidden(hideFlags, GunTooltipPart.AMMO_INFO)) {
             appendGunAmmoInfo(stack, iGun, gunData, tooltip)
         }
-        if (loadedGun != null && !isHidden(hideFlags, GunTooltipPart.BASE_INFO)) {
-            appendGunBaseInfo(stack, iGun, loadedGun.index, loadedGun.data.raw, tooltip)
+        if (loadedGun != null && gunData != null && !isHidden(hideFlags, GunTooltipPart.BASE_INFO)) {
+            appendGunBaseInfo(stack, iGun, gunData, loadedGun.index, loadedGun.data.raw, tooltip)
         }
         if (loadedGun != null && !isHidden(hideFlags, GunTooltipPart.EXTRA_DAMAGE_INFO)) {
             appendExtraDamageInfo(loadedGun.data.raw, tooltip)
@@ -206,6 +206,7 @@ internal object LegacyRuntimeTooltipSupport {
     private fun appendGunBaseInfo(
         stack: ItemStack,
         iGun: IGun,
+        gunData: GunCombatData,
         gunIndex: TACZGunIndexDefinition,
         raw: JsonObject,
         tooltip: MutableList<String>,
@@ -213,8 +214,15 @@ internal object LegacyRuntimeTooltipSupport {
         val fireModeLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.fire_mode", "Fire Mode: ")
         val rpmLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.rpm", "RPM")
         val weightLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.weight", "Weight")
+        val damageLabel = localizedLabel("tooltip.tacz.gun.damage", "Damage: ")
         val typeText = gunTypeText(gunIndex.type)
         val currentFireMode = fireModeText(iGun.getFireMode(stack))
+        // SUP-13：对齐上游 ClientGunTooltip BASE_INFO——基础伤害属于 BASE 段，
+        // 数值含 fire_mode 差值、全局基础倍率与配件 damage modifier（与玩法同一聚合）。
+        val damage = resolveDamageWithAttachments(stack, iGun, gunData)
+        if (damage > 0f) {
+            tooltip += "${TextFormatting.DARK_GRAY}$damageLabel${TextFormatting.AQUA}${DAMAGE_FORMAT.format(damage)}"
+        }
         tooltip += "${TextFormatting.DARK_GRAY}$fireModeLabel$currentFireMode"
         raw.intValue("rpm").takeIf { it > 0 }?.let { rpm ->
             tooltip += "${TextFormatting.DARK_GRAY}$rpmLabel: ${TextFormatting.GRAY}$rpm"
@@ -229,23 +237,36 @@ internal object LegacyRuntimeTooltipSupport {
 
     private fun appendExtraDamageInfo(raw: JsonObject, tooltip: MutableList<String>): Unit {
         val bullet = raw.get("bullet")?.takeIf { it.isJsonObject }?.asJsonObject ?: return
-        val damage = bullet.floatValue("damage")
         val extraDamage = bullet.get("extra_damage")?.takeIf { it.isJsonObject }?.asJsonObject
         val armorIgnore = extraDamage?.floatValue("armor_ignore") ?: 0f
         val headShot = extraDamage?.floatValue("head_shot_multiplier") ?: 0f
-        val damageLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.damage", "Damage")
         val armorIgnoreLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.armor_ignore", "AP Ratio")
         val headShotLabel = localizedLabel("gui.tacz.gun_refit.property_diagrams.head_shot", "Headshot")
 
-        if (damage > 0f) {
-            tooltip += "${TextFormatting.DARK_GRAY}$damageLabel: ${TextFormatting.GRAY}${DAMAGE_FORMAT.format(damage)}"
-        }
+        // SUP-13：基础伤害已移至 BASE_INFO；EXTRA 只保留穿甲/爆头等额外伤害属性。
         if (armorIgnore > 0f) {
             tooltip += "${TextFormatting.DARK_GRAY}$armorIgnoreLabel: ${TextFormatting.GRAY}${DAMAGE_FORMAT.format(armorIgnore * 100f)}%"
         }
         if (headShot > 0f) {
             tooltip += "${TextFormatting.DARK_GRAY}$headShotLabel: ${TextFormatting.GRAY}x${DAMAGE_FORMAT.format(headShot)}"
         }
+    }
+
+    /**
+     * SUP-13：与玩法同一聚合顺序计算 tooltip 基础伤害——
+     * (bullet.damage + fire_mode_adjust.damage) × 全局基础倍率 → 配件 damage modifier eval。
+     */
+    private fun resolveDamageWithAttachments(stack: ItemStack, iGun: IGun, gunData: GunCombatData): Float {
+        val adjust = gunData.fireModeAdjusts[iGun.getFireMode(stack)]
+        val base = gunData.bulletData.damage + (adjust?.damage ?: 0f)
+        val scaled = base * LegacyConfigManager.server.damageBaseMultiplier.toFloat()
+        val modifiers = com.tacz.legacy.common.resource.TACZGunPropertyResolver
+            .collectAttachmentModifiers(stack, iGun)?.damage.orEmpty()
+        if (modifiers.isEmpty()) {
+            return scaled.coerceAtLeast(0f)
+        }
+        return com.tacz.legacy.common.resource.TACZAttachmentModifierRegistry
+            .evalNumeric(modifiers, scaled.toDouble()).toFloat().coerceAtLeast(0f)
     }
 
     private fun appendPackInfo(gunId: ResourceLocation, tooltip: MutableList<String>): Unit {

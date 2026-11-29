@@ -5,6 +5,7 @@ import com.tacz.legacy.client.resource.TACZClientAssetManager;
 import com.tacz.legacy.client.resource.pojo.display.LaserConfig;
 import com.tacz.legacy.client.resource.pojo.display.attachment.AttachmentDisplay;
 import com.tacz.legacy.client.resource.pojo.display.attachment.AttachmentLod;
+import com.tacz.legacy.client.resource.pojo.display.attachment.ScopeLensConfig;
 import com.tacz.legacy.client.resource.pojo.display.gun.TextShow;
 import com.tacz.legacy.client.resource.pojo.model.BedrockVersion;
 import com.tacz.legacy.util.ColorHex;
@@ -46,8 +47,15 @@ public class ClientAttachmentIndex {
     private float fov = 70.0f;
     @Nullable
     private float[] viewsFov;
+    /** CL02：瞄具静止（腰射）高度补偿（上游 idle_scope_height_adjust，1/16 块）。 */
+    private float idleScopeHeightAdjust = 0f;
+    /** MZ：枪口效果沿枪管偏移（上游 muzzle_flash_offset，1/16 块）。 */
+    private float muzzleFlashOffset = 0f;
     @Nullable
     private LaserConfig laserConfig;
+    /** S4.1：镜片屏幕空间效果配置（display 解析后的引用共享；display 侧有默认实例）。 */
+    @Nullable
+    private ScopeLensConfig scopeLens;
 
     private ClientAttachmentIndex() {
     }
@@ -65,7 +73,10 @@ public class ClientAttachmentIndex {
         index.sight = display.isSight();
         index.fov = display.getFov();
         index.viewsFov = normalizeViewsFov(display.getViewsFov(), index.views.length, index.fov);
+        index.idleScopeHeightAdjust = display.getIdleScopeHeightAdjust();
+        index.muzzleFlashOffset = display.getMuzzleFlashOffset();
         index.laserConfig = display.getLaserConfig();
+        index.scopeLens = display.getScopeLens();
         index.attachmentModel = loadAttachmentModel(display.getModel(), assets, index.scope, index.sight);
         checkTextShow(display, index.attachmentModel);
         index.lodModel = loadLodModel(display.getAttachmentLod(), assets, index.scope, index.sight);
@@ -92,7 +103,7 @@ public class ClientAttachmentIndex {
     }
 
     @Nullable
-    private static BedrockAttachmentModel loadAttachmentModel(
+    static BedrockAttachmentModel loadAttachmentModel(
             @Nullable ResourceLocation modelLocation,
             TACZClientAssetManager assets,
             boolean scope,
@@ -249,9 +260,25 @@ public class ClientAttachmentIndex {
         return laserConfig;
     }
 
+    /** S4.1：镜片屏幕空间效果配置（display 侧默认实例保证非空；index 重建瞬间理论上可为 null）。 */
+    @Nullable
+    public ScopeLensConfig getScopeLens() {
+        return scopeLens;
+    }
+
     @Nullable
     public float[] getViewsFov() {
         return viewsFov == null ? null : Arrays.copyOf(viewsFov, viewsFov.length);
+    }
+
+    /** CL02：瞄具静止（腰射）高度补偿（上游 idle_scope_height_adjust，消费端 /16 块）。 */
+    public float getIdleScopeHeightAdjust() {
+        return idleScopeHeightAdjust;
+    }
+
+    /** MZ：枪口效果沿枪管偏移（上游 muzzle_flash_offset，消费端 /16 块）。 */
+    public float getMuzzleFlashOffset() {
+        return muzzleFlashOffset;
     }
 
     public static final class LodModel {

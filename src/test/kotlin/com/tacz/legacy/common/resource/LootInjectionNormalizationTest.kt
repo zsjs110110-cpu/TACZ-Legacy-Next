@@ -51,8 +51,8 @@ class LootInjectionNormalizationTest {
 
         // 只要 loot_tables 字段存在（哪怕类型非法），loot_table 也不参与解析
         assertTrue(result.lootTables.isEmpty())
-        assertTrue(issueText(result).contains("must be a string or array"))
-        assertTrue(issueText(result).contains("must define a namespaced"))
+        assertTrue(issueText(result).contains("must be a JSON array"))
+        assertTrue(issueText(result).contains("must define 'loot_table' or 'loot_tables'"))
     }
 
     @Test
@@ -63,10 +63,11 @@ class LootInjectionNormalizationTest {
     }
 
     @Test
-    fun `loot_tables accepts a single string`() {
+    fun `loot_tables rejects a single string and requires an array`() {
         val result = normalize("""{"loot_tables":"demo:string_form","pools":[]}""")
 
-        assertEquals(listOf(ResourceLocation("demo", "string_form")), result.lootTables)
+        assertTrue(result.lootTables.isEmpty())
+        assertTrue(issueText(result).contains("must be a JSON array"))
     }
 
     @Test
@@ -114,27 +115,28 @@ class LootInjectionNormalizationTest {
     }
 
     @Test
-    fun `loot table without namespace is skipped instead of defaulting to minecraft`() {
+    fun `loot table without namespace defaults to minecraft and empty namespace is skipped`() {
         val result = normalize(
             """{"loot_tables":["foo",":foo","demo:valid"],"pools":[]}"""
         )
 
-        // 无命名空间的两个条目被跳过，合法条目保留
-        assertEquals(listOf(ResourceLocation("demo", "valid")), result.lootTables)
+        // DATA-14：对齐 1.20 ResourceLocation(String)——省略命名空间补 minecraft，空命名空间仍拒绝
+        assertEquals(
+            listOf(ResourceLocation("minecraft", "foo"), ResourceLocation("demo", "valid")),
+            result.lootTables,
+        )
         val text = issueText(result)
-        assertTrue(text.contains("'foo' has no namespace"))
-        assertTrue(text.contains("':foo' has no namespace"))
-        // 关键：绝不能静默落到 minecraft:foo
-        assertTrue(result.lootTables.none { it.namespace == "minecraft" })
+        assertTrue(text.contains("loot table ':foo' has an empty namespace"))
     }
 
     @Test
-    fun `duplicate loot table ids are deduplicated`() {
+    fun `duplicate loot table ids are preserved`() {
         val result = normalize(
             """{"loot_tables":["demo:dup","demo:dup","demo:dup"],"pools":[]}"""
         )
 
-        assertEquals(listOf(ResourceLocation("demo", "dup")), result.lootTables)
+        // DATA-14：上游 List.copyOf 保留重复项
+        assertEquals(List(3) { ResourceLocation("demo", "dup") }, result.lootTables)
         assertTrue(issueText(result), result.issues.isEmpty())
     }
 
@@ -158,7 +160,7 @@ class LootInjectionNormalizationTest {
     /** 逐元素容错：坏元素只丢自己，且 issue 里带上数组下标便于定位 */
     @Test
     fun `each bad array element is reported with its own index`() {
-        val result = normalize("""{"loot_tables":["demo:a",42,"nonamespace","demo:b"],"pools":[]}""")
+        val result = normalize("""{"loot_tables":["demo:a",42,":nonamespace","demo:b"],"pools":[]}""")
 
         assertEquals(
             listOf(ResourceLocation("demo", "a"), ResourceLocation("demo", "b")),
@@ -174,12 +176,12 @@ class LootInjectionNormalizationTest {
     fun `both table fields absent or null is reported as missing tables only`() {
         val withPools = normalize("""{"pools":[]}""")
         assertTrue(withPools.lootTables.isEmpty())
-        assertTrue(issueText(withPools).contains("must define a namespaced"))
+        assertTrue(issueText(withPools).contains("must define 'loot_table' or 'loot_tables'"))
         assertFalse(issueText(withPools).contains("must define 'pools'"))
 
         val allNull = normalize("""{"loot_tables":null,"loot_table":null,"pools":[]}""")
         assertTrue(allNull.lootTables.isEmpty())
-        assertTrue(issueText(allNull).contains("must define a namespaced"))
+        assertTrue(issueText(allNull).contains("must define 'loot_table' or 'loot_tables'"))
         assertFalse(issueText(allNull).contains("must define 'pools'"))
     }
 }

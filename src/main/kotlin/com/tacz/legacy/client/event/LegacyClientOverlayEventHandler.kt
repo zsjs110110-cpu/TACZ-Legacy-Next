@@ -1,5 +1,7 @@
 package com.tacz.legacy.client.event
 
+import com.tacz.legacy.api.item.IAmmo
+import com.tacz.legacy.api.item.IAttachment
 import com.tacz.legacy.api.item.IGun
 import com.tacz.legacy.api.item.gun.FireMode
 import com.tacz.legacy.api.entity.IGunOperator
@@ -8,6 +10,13 @@ import com.tacz.legacy.client.gameplay.LegacyClientGunAnimationDriver
 import com.tacz.legacy.client.input.LegacyInputExtraCheck
 import com.tacz.legacy.client.input.LegacyKeyBindings
 import com.tacz.legacy.client.gui.GunRefitScreen
+import com.tacz.legacy.client.gui.LegacyInteractPromptPlan
+import com.tacz.legacy.common.block.LegacyAmmoStorageBlock
+import com.tacz.legacy.common.block.LegacyGunDisplayCaseBlock
+import com.tacz.legacy.common.block.LegacyGunDisplayCaseSlotHelper
+import com.tacz.legacy.common.block.LegacyGunSmithTableBlock
+import com.tacz.legacy.common.block.entity.GunDisplayCaseTileEntity
+import com.tacz.legacy.common.item.LegacyGunPegboardItemConfigRead
 import com.tacz.legacy.client.renderer.crosshair.CrosshairType
 import com.tacz.legacy.client.resource.TACZClientAssetManager
 import com.tacz.legacy.client.util.RenderHelper
@@ -23,10 +32,11 @@ import net.minecraft.client.gui.Gui
 import net.minecraft.client.gui.ScaledResolution
 import net.minecraft.client.renderer.GlStateManager
 import net.minecraft.entity.EntityList
+import net.minecraft.entity.player.EntityPlayer
+import net.minecraft.item.Item
 import net.minecraft.util.ResourceLocation
 import net.minecraft.util.math.MathHelper
 import net.minecraft.util.math.RayTraceResult
-import net.minecraft.util.text.TextFormatting
 import net.minecraft.util.text.translation.I18n
 import net.minecraftforge.client.event.RenderGameOverlayEvent
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent
@@ -39,6 +49,10 @@ internal object LegacyClientOverlayEventHandler {
     private val BURST: ResourceLocation = ResourceLocation("tacz", "textures/hud/fire_mode_burst.png")
     private val HEAT_BASE: ResourceLocation = ResourceLocation("tacz", "textures/hud/heat_base.png")
     private val HIT_ICON: ResourceLocation = ResourceLocation("tacz", "textures/crosshair/hit/hit_marker.png")
+
+    // GUI07：上游 ChatFormatting.YELLOW / GRAY 的颜色值
+    private const val INTERACT_TITLE_COLOR: Int = 0xFFFF55
+    private const val INTERACT_SUBTITLE_COLOR: Int = 0xAAAAAA
 
     private val currentAmmoFormat: DecimalFormat = DecimalFormat("000")
     private val currentAmmoFormatPercent: DecimalFormat = DecimalFormat("000%")
@@ -424,30 +438,108 @@ internal object LegacyClientOverlayEventHandler {
         }
         val mc = Minecraft.getMinecraft()
         val player = mc.player ?: return
-        if (player.isSpectator || !IGun.mainHandHoldGun(player)) {
+        if (player.isSpectator) {
             return
         }
         val hit = mc.objectMouseOver ?: return
-        val shouldRender = when (hit.typeOfHit) {
-            RayTraceResult.Type.BLOCK -> hit.blockPos != null && player.world.getBlockState(hit.blockPos).block.registryName?.let(InteractKeyConfigRead::canInteractBlock) == true
-            RayTraceResult.Type.ENTITY -> hit.entityHit != null && EntityList.getKey(hit.entityHit)?.let(InteractKeyConfigRead::canInteractEntity) == true
-            else -> false
-        }
-        if (!shouldRender) {
+        val plan = when (hit.typeOfHit) {
+            RayTraceResult.Type.BLOCK -> LegacyInteractPromptPlan.decideBlock(collectBlockFacts(player, hit))
+            RayTraceResult.Type.ENTITY -> LegacyInteractPromptPlan.decideEntity(
+                mainHandHoldGun = IGun.mainHandHoldGun(player),
+                canInteractEntity = hit.entityHit != null
+                    && EntityList.getKey(hit.entityHit)?.let(InteractKeyConfigRead::canInteractEntity) == true,
+            )
+            else -> null
+        } ?: return
+        if (plan.first == LegacyInteractPromptPlan.Action.NONE) {
             return
         }
-        val keyName = prettyKeyName(LegacyKeyBindings.INTERACT.displayName)
-        val text = I18n.translateToLocalFormatted("gui.tacz.interact_key.text.desc", keyName)
+        // 上游：默认交互键名；枪桌未持枪只持有过滤物时提示的是"使用键"
+        val keyName = if (plan.first == LegacyInteractPromptPlan.Action.SHOW_USE_KEY) {
+            mc.gameSettings.keyBindUseItem.displayName
+        } else {
+            LegacyKeyBindings.INTERACT.displayName
+        }
+        renderPromptText(mc, event, prettyKeyName(keyName), plan.second)
+    }
+
+    /** GUI07：块目标事实收集；分支顺序（展示柜→弹药库→白名单块）在 [LegacyInteractPromptPlan] 内对齐上游。 */
+    private fun collectBlockFacts(player: EntityPlayer, hit: RayTraceResult): LegacyInteractPromptPlan.BlockFacts {
+        val pos = hit.blockPos ?: return LegacyInteractPromptPlan.BlockFacts.NONE
+        val world = player.world
+        val state = world.getBlockState(pos)
+        val block = state.block
+        val mainHandHoldGun = IGun.mainHandHoldGun(player)
+        if (block is LegacyGunDisplayCaseBlock) {
+            // 上游 renderDisplayCaseText：持枪+未锁+槽位有效+(被占|可放置主手物)
+            val locked = state.getValue(LegacyGunDisplayCaseBlock.LOCKED)
+            var slotValid = false
+            var occupied = false
+            if (mainHandHoldGun && !locked) {
+                val slot = LegacyGunDisplayCaseSlotHelper.getSlot(state, pos, hit.hitVec)
+                val te = world.getTileEntity(pos) as? GunDisplayCaseTileEntity
+                if (slot >= 0 && te != null) {
+                    slotValid = true
+                    occupied = !te.getItem(slot).isEmpty
+                }
+            }
+            return LegacyInteractPromptPlan.BlockFacts(
+                isDisplayCase = true,
+                displayCaseRenderable = LegacyInteractPromptPlan.displayCaseRenderable(
+                    mainHandHoldGun = mainHandHoldGun,
+                    locked = locked,
+                    slotValid = slotValid,
+                    occupied = occupied,
+                    canPlaceHeld = LegacyGunPegboardItemConfigRead.canPlace(player.heldItemMainhand),
+                ),
+                isAmmoStorage = false,
+                canInteractBlock = false,
+                mainHandHoldGun = mainHandHoldGun,
+                mainHandIsFilterItem = false,
+                willFilterByHand = false,
+            )
+        }
+        val canInteractBlock = block.registryName?.let(InteractKeyConfigRead::canInteractBlock) == true
+        // 上游 hasGunSmithTableFilterItem：枪桌 + 主手枪/配件/弹药
+        val mainHandIsFilterItem = canInteractBlock && block is LegacyGunSmithTableBlock && isFilterItem(player.heldItemMainhand.item)
+        return LegacyInteractPromptPlan.BlockFacts(
+            isDisplayCase = false,
+            displayCaseRenderable = false,
+            isAmmoStorage = block is LegacyAmmoStorageBlock,
+            canInteractBlock = canInteractBlock,
+            mainHandHoldGun = mainHandHoldGun,
+            mainHandIsFilterItem = mainHandIsFilterItem,
+            willFilterByHand = LegacyConfigManager.client.autoSelectGunSmithTableFilter && mainHandIsFilterItem,
+        )
+    }
+
+    private fun isFilterItem(item: Item): Boolean = item is IGun || item is IAttachment || item is IAmmo
+
+    /** 上游 renderText：标题黄（height/2-25），副标题灰（height/2-14），无阴影居中。 */
+    private fun renderPromptText(mc: Minecraft, event: RenderGameOverlayEvent.Post, keyName: String, subtitleKey: String?) {
+        val title = I18n.translateToLocalFormatted("gui.tacz.interact_key.text.desc", keyName)
         val font = mc.fontRenderer
         val width = event.resolution.scaledWidth
         val height = event.resolution.scaledHeight
-        TACZAsciiFontHelper.drawStringWithShadow(
+        TACZAsciiFontHelper.drawString(
             font,
-            text,
-            ((width - TACZAsciiFontHelper.getStringWidth(font, text)) / 2f),
-            (height / 2f - 25f),
-            TextFormatting.YELLOW.colorIndex?.let { 0xFFFF55 } ?: 0xFFFF55,
+            title,
+            (width - TACZAsciiFontHelper.getStringWidth(font, title)) / 2f,
+            height / 2f - 25f,
+            INTERACT_TITLE_COLOR,
+            false,
         )
+        if (subtitleKey != null) {
+            val subtitle = I18n.translateToLocal(subtitleKey)
+            TACZAsciiFontHelper.drawString(
+                font,
+                subtitle,
+                (width - TACZAsciiFontHelper.getStringWidth(font, subtitle)) / 2f,
+                height / 2f - 14f,
+                INTERACT_SUBTITLE_COLOR,
+                false,
+            )
+        }
     }
 
     private fun prettyKeyName(keyName: String): String {

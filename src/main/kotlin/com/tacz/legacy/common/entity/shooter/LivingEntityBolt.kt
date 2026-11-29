@@ -4,7 +4,7 @@ import com.tacz.legacy.api.entity.IGunOperator
 import com.tacz.legacy.common.resource.BoltType
 import com.tacz.legacy.common.resource.GunCombatData
 import net.minecraft.entity.EntityLivingBase
-import org.luaj.vm2.lib.jse.CoerceJavaToLua
+import com.tacz.legacy.common.resource.LuaSafeCoerce
 
 /**
  * 服务端拉栓逻辑。与上游 TACZ LivingEntityBolt 行为一致。
@@ -52,17 +52,21 @@ public class LivingEntityBolt(
         }
         if (noAmmo) return
 
-        data.boltTimestamp = System.currentTimeMillis()
+        data.boltTimestamp = com.tacz.legacy.common.foundation.LegacyGunClock.serverNowMillis(shooter.world)
 
         // 脚本 hook: start_bolt → 返回 boolean（是否开始拉栓）
         val startFunc = GunScriptHooks.find(gunData, "start_bolt")
         if (startFunc != null) {
             val api = TACZGunScriptAPI.create(shooter, data, currentGunItem)
             data.isBolting = GunScriptHooks.run(gunData, "start_bolt", { true }) {
-                startFunc.call(CoerceJavaToLua.coerce(api)).checkboolean()
+                startFunc.call(LuaSafeCoerce.coerce(api)).checkboolean()
             }
         } else {
             data.isBolting = true
+        }
+        // 施工图 S2.5：force_aim_exit_on_bolt —— 拉栓真正开始后强制退出瞄准。
+        if (data.isBolting && gunData.forceAimExitOnBolt) {
+            IGunOperator.fromLivingEntity(shooter).aim(false)
         }
     }
 
@@ -78,7 +82,7 @@ public class LivingEntityBolt(
         val tickFunc = GunScriptHooks.find(gunData, "tick_bolt")
         data.isBolting = if (tickFunc != null) {
             GunScriptHooks.run(gunData, "tick_bolt", { defaultTickBolt(api, gunData) }) {
-                tickFunc.call(CoerceJavaToLua.coerce(api)).checkboolean()
+                tickFunc.call(LuaSafeCoerce.coerce(api)).checkboolean()
             }
         } else {
             defaultTickBolt(api, gunData)

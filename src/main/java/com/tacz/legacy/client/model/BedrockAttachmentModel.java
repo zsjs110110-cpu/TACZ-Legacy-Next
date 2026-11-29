@@ -10,6 +10,8 @@ import com.tacz.legacy.client.model.bedrock.BedrockCubePerFace;
 import com.tacz.legacy.client.model.bedrock.BedrockPart;
 import com.tacz.legacy.client.model.bedrock.ModelRendererWrapper;
 import com.tacz.legacy.client.model.functional.BeamRenderer;
+import com.tacz.legacy.client.model.functional.RangefinderImpactPredictionRender;
+import com.tacz.legacy.client.model.functional.ScopeGunDepthMask;
 import com.tacz.legacy.client.model.functional.TextShowRender;
 import com.tacz.legacy.client.util.RenderHelper;
 import com.tacz.legacy.client.resource.pojo.display.gun.TextShow;
@@ -25,7 +27,9 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.MathHelper;
 import org.joml.Matrix4f;
+import org.joml.Vector2f;
 import org.joml.Vector3f;
+import org.joml.Vector4f;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 
@@ -37,6 +41,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.function.Predicate;
@@ -56,10 +61,17 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     private static final String OCULAR_NODE = "ocular";
     private static final String OCULAR_SCOPE_NODE = "ocular_scope";
     private static final String OCULAR_SIGHT_NODE = "ocular_sight";
+    private static final String FALLBACK_APERTURE_MASK_PREFIX = "fallback_aperture_mask_";
+    private static final String FALLBACK_APERTURE_FILL_NODE = FALLBACK_APERTURE_MASK_PREFIX + "fill";
+    private static final ResourceLocation ACOG_TA31 = new ResourceLocation("tacz", "scope_acog_ta31");
+    private static final float ACOG_FALLBACK_FILL_SCALE = 0.80f;
+    private static final float DEPTH_STAMP_Z = -90.0f;
+    private static final float LEGACY_STAMP_CENTER_Y = 2.0f;
     private static final Pattern LASER_BEAM_PATTERN = Pattern.compile("^laser_beam(_(\\d+))?$");
     private static final Pattern OCULAR_PATTERN = Pattern.compile("^(" + OCULAR_NODE + "|" + OCULAR_SIGHT_NODE + "|" + OCULAR_SCOPE_NODE + ")(_(\\d+))?$");
     private static final FloatBuffer MODEL_VIEW_BUFFER = BufferUtils.createFloatBuffer(16);
-    private static final FloatBuffer DEPTH_RANGE_BUFFER = BufferUtils.createFloatBuffer(16);
+    /** OPT-GEOM：projectPathPoint 用的视口暂存（GL 线程独占，用前 clear/rewind）；投影矩阵复用 L458 的 PROJECTION_BUFFER。 */
+    private static final IntBuffer VIEWPORT_BUFFER = BufferUtils.createIntBuffer(16);
     private static final Set<String> LOGGED_FOCUSED_SMOKE_OPTIC_KEYS = new HashSet<>();
     private static final java.util.concurrent.atomic.AtomicBoolean OPTIC_PROBE_LOGGED = new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean MASK_PROBE_LOGGED = new java.util.concurrent.atomic.AtomicBoolean();
@@ -73,6 +85,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     protected final List<List<BedrockPart>> ocularNodePaths = new ArrayList<>();
     protected final List<Boolean> scopeOcularFlags = new ArrayList<>();
     protected final List<List<BedrockPart>> divisionNodePaths = new ArrayList<>();
+    private final List<List<BedrockPart>> fallbackApertureMaskPaths = new ArrayList<>();
     protected final List<List<BedrockPart>> laserBeamPaths = new ArrayList<>();
     @Nullable
     private ItemStack currentGunItem;
@@ -114,6 +127,10 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     private void cacheOpticNodePaths() {
         TreeMap<Integer, OcularWrapper> orderedOculars = new TreeMap<>();
         for (Map.Entry<String, ModelRendererWrapper> entry : modelMap.entrySet()) {
+            if (entry.getKey().startsWith(FALLBACK_APERTURE_MASK_PREFIX)) {
+                List<BedrockPart> path = getPath(entry.getValue());
+                if (path != null && !path.isEmpty()) fallbackApertureMaskPaths.add(path);
+            }
             Matcher ocularMatcher = OCULAR_PATTERN.matcher(entry.getKey());
             if (ocularMatcher.matches()) {
                 int index = 1;
@@ -206,6 +223,12 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     public void setTextShowList(Map<String, TextShow> textShowList) {
         textShowList.forEach((name, textShow) -> setFunctionalRenderer(name,
             bedrockPart -> new TextShowRender(this, textShow, currentGunItem)));
+        // CL01：只有 text_show 显式配置 rangefinder 且模型含预测节点时才注册。
+        boolean hasRangefinder = textShowList.values().stream().anyMatch(textShow -> textShow.getRangefinder() != null);
+        if (hasRangefinder && getNode(GunModelConstant.RANGEFINDER_IMPACT_PREDICTION_NODE) != null) {
+            setFunctionalRenderer(GunModelConstant.RANGEFINDER_IMPACT_PREDICTION_NODE,
+                bedrockPart -> new RangefinderImpactPredictionRender(this));
+        }
     }
 
     public void render(@Nullable ItemStack attachmentItem, @Nullable ItemStack currentGunItem) {
@@ -269,6 +292,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private void renderBoth() {
+        com.tacz.legacy.client.model.functional.ScopeGunStencil.invalidate();
         if (!RenderHelper.enableItemEntityStencilTest()) {
             renderScopeNoStencil();
             return;
@@ -296,6 +320,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private void renderSight() {
+        com.tacz.legacy.client.model.functional.ScopeGunStencil.invalidate();
         if (!RenderHelper.enableItemEntityStencilTest()) {
             if (scopeBodyPath != null) {
                 renderTempPart(scopeBodyPath);
@@ -319,6 +344,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private void renderScope() {
+        com.tacz.legacy.client.model.functional.ScopeGunStencil.invalidate();
         if (!RenderHelper.enableItemEntityStencilTest()) {
             renderScopeNoStencil();
             return;
@@ -394,48 +420,38 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         if (ocularRing != null) {
             ocularRing.visible = true;
         }
-        if (scopeBack != null && ocularRing != null && resolveCurrentAimingProgress() > 0.01F) {
-            scopeBack.visible = false;
-        }
         try {
             // 只画分划（贴图自带 alpha），镜孔靠后面的深度戳记透世界。
             // 没画出分划时 GUI 准心必须留着，否则开镜后没有瞄准点。
-            if (!renderDivisionNoStencil()) {
+            float progress = resolveCurrentAimingProgress();
+            boolean prepareAperture = !probeSkip("stamp") && progress > 0.01f;
+            Vector2f ocularCenter = prepareAperture ? resolveApertureCenter() : null;
+            ScopeGunDepthMask.Aperture aperture = prepareAperture ? prepareDepthAperture(ocularCenter, progress) : null;
+            boolean deferOpticalLayer = ocularCenter != null && shouldDeferLegacyScopeLayer(aperture);
+            if (scopeBack != null && ocularRing != null && progress > 0.01f && !deferOpticalLayer) {
+                scopeBack.visible = false;
+            }
+            boolean separateMasks = aperture != null && !fallbackApertureMaskPaths.isEmpty()
+                    && progress >= 0.05f;
+            if (deferOpticalLayer || !renderDivisionForFallback(separateMasks)) {
                 RenderHelper.markScopeFallbackThisFrame();
             }
-            // 深度戳记：把镜孔圆盘区域内写成最近深度，随后渲染的镜筒内壁会被深度测试挡掉，
-            // 从而让「透明孔」恢复成模板路径下那个圆形大小，而不是镜筒几何留下的八边形。
-            if (!probeSkip("stamp")) {
-                float apertureRadius = resolveApertureRadius();
-                if (apertureRadius > 0.01f) {
-                    if (System.currentTimeMillis() - apertureProbeLast > 1000L) {
-                        apertureProbeLast = System.currentTimeMillis();
-                        System.out.println("[OpticProbe] aperture radius=" + apertureRadius
-                            + " fov=" + resolveCurrentProjectionFov()
-                            + " progress=" + resolveCurrentAimingProgress());
-                    }
-                    // 圆盘中心用固定的 (0, 2.0)：实测按 ocular 节点中心取值会让整块圆盘偏移，
-                    // 目镜环反而从更多方向压进镜孔（缺口从 1 处变成 4~5 处）。
-                    // 开镜时枪模型贴脸，镜孔在根空间里本来就落在原点附近。
-                    float apertureCenterX = 0.0f;
-                    float apertureCenterY = 2.0f;
-                    stampLensDepth(apertureCenterX, apertureCenterY, -90.0f, apertureRadius, 0.0f, probeEnabled("stampdebug"));
-                    try {
-                        super.render();
-                    } finally {
-                        stampLensDepth(apertureCenterX, apertureCenterY, -90.0f, apertureRadius, 1.0f, false);
-                    }
-                } else {
-                    super.render();
-                }
-            } else {
-                super.render();
+            Runnable resetDepth = aperture == null || deferOpticalLayer ? null : aperture.stamp();
+            if (aperture != null && !deferOpticalLayer && resetDepth == null) {
+                if (scopeBack != null) scopeBack.visible = previousBackVisible;
+                RenderHelper.markScopeFallbackThisFrame();
             }
-            // 方形主板四角的圆环修复：默认开启（原来是 maskon 探针门控，等于没生效），
-            // TACZ_PROBE=maskoff 可以关掉做 A/B。
-            renderDivisionCornerMask();
-            if (probeEnabled("ocularon")) {
-                renderOcularNoStencil();
+            boolean depthStamped = resetDepth != null;
+            if (depthStamped && ScopeGunDepthMask.retain(resetDepth)) resetDepth = null;
+            try {
+                if (depthStamped && separateMasks && !probeSkip("division")) renderFallbackApertureMasks(progress);
+                super.render();
+                if (!separateMasks && !deferOpticalLayer) renderDivisionCornerMask();
+                if (probeEnabled("ocularon")) {
+                    renderOcularNoStencil();
+                }
+            } finally {
+                if (resetDepth != null) resetDepth.run();
             }
         } finally {
             if (scopeBody != null) {
@@ -446,6 +462,106 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             }
             if (scopeBack != null) {
                 scopeBack.visible = previousBackVisible;
+            }
+        }
+    }
+
+    /** Keep the physical tube visible until the far division and the ocular present one opening. */
+    private boolean shouldDeferLegacyScopeLayer(@Nullable ScopeGunDepthMask.Aperture aperture) {
+        if (!fallbackApertureMaskPaths.isEmpty() || ocularNodePaths.size() != 1 || divisionNodePaths.size() != 1) {
+            return false;
+        }
+        List<BedrockPart> path = divisionNodePaths.get(0);
+        float[] bounds = divisionLensBounds(path);
+        if (bounds == null) return false;
+        if (aperture == null) return true;
+
+        Vector4f center;
+        Vector4f horizontalEdge;
+        Vector4f verticalEdge;
+        GlStateManager.pushMatrix();
+        try {
+            for (BedrockPart part : path) part.translateAndRotateAndScale();
+            MODEL_VIEW_BUFFER.clear();
+            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, MODEL_VIEW_BUFFER);
+            MODEL_VIEW_BUFFER.rewind();
+            PROJECTION_BUFFER.clear();
+            GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, PROJECTION_BUFFER);
+            PROJECTION_BUFFER.rewind();
+            Matrix4f clip = new Matrix4f().set(PROJECTION_BUFFER).mul(new Matrix4f().set(MODEL_VIEW_BUFFER));
+            float x = (bounds[0] + bounds[3]) / 32.0f;
+            float y = (bounds[1] + bounds[4]) / 32.0f;
+            float z = (bounds[2] + bounds[5]) / 32.0f;
+            center = clip.transform(new Vector4f(x, y, z, 1.0f));
+            horizontalEdge = clip.transform(new Vector4f(bounds[3] / 16.0f, y, z, 1.0f));
+            verticalEdge = clip.transform(new Vector4f(x, bounds[4] / 16.0f, z, 1.0f));
+        } finally {
+            GlStateManager.popMatrix();
+        }
+        if (!normalizeClipPoint(center) || !normalizeClipPoint(horizontalEdge) || !normalizeClipPoint(verticalEdge)) {
+            return false;
+        }
+
+        // Express both openings in framebuffer-scaled ocular radii so the test is aspect-independent.
+        float offsetX = (center.x - aperture.centerX) / aperture.radiusX;
+        float offsetY = (center.y - aperture.centerY) / aperture.radiusY;
+        double horizontalRadius = Math.hypot((horizontalEdge.x - center.x) / aperture.radiusX,
+                (horizontalEdge.y - center.y) / aperture.radiusY);
+        double verticalRadius = Math.hypot((verticalEdge.x - center.x) / aperture.radiusX,
+                (verticalEdge.y - center.y) / aperture.radiusY);
+        double onePixel = 2.0 / (readViewportHeight() * aperture.radiusY);
+        double clearance = Math.min(Math.abs(1.0 - horizontalRadius), Math.abs(1.0 - verticalRadius));
+        return Math.hypot(offsetX, offsetY) > Math.max(onePixel, clearance);
+    }
+
+    private static boolean normalizeClipPoint(Vector4f point) {
+        if (!(point.w > 1.0e-4f) || !Float.isFinite(point.w)) return false;
+        point.div(point.w);
+        return Float.isFinite(point.x) && Float.isFinite(point.y);
+    }
+
+    private boolean renderDivisionForFallback(boolean separateMasks) {
+        if (!separateMasks) return renderDivisionNoStencil();
+        boolean[] originalVisibility = new boolean[fallbackApertureMaskPaths.size()];
+        for (int index = 0; index < originalVisibility.length; index++) {
+            List<BedrockPart> path = fallbackApertureMaskPaths.get(index);
+            BedrockPart mask = path.get(path.size() - 1);
+            originalVisibility[index] = mask.visible;
+            mask.visible = false;
+        }
+        try {
+            return renderDivisionNoStencil();
+        } finally {
+            for (int index = 0; index < originalVisibility.length; index++) {
+                List<BedrockPart> path = fallbackApertureMaskPaths.get(index);
+                path.get(path.size() - 1).visible = originalVisibility[index];
+            }
+        }
+    }
+
+    private void renderFallbackApertureMasks(float progress) {
+        // Draw the stock vignette behind the depth test. The round hole stays uncovered.
+        IAttachment attachment = IAttachment.getIAttachmentOrNull(attachmentItem);
+        boolean tightenAcogFill = progress >= 0.99f && attachment != null
+                && ACOG_TA31.equals(attachment.getAttachmentId(attachmentItem));
+        for (List<BedrockPart> path : fallbackApertureMaskPaths) {
+            BedrockPart mask = path.get(path.size() - 1);
+            if (!mask.visible) continue;
+            float originalXScale = mask.xScale;
+            float originalYScale = mask.yScale;
+            try {
+                if (tightenAcogFill && FALLBACK_APERTURE_FILL_NODE.equals(mask.name)) {
+                    // Keep the original peripheral coverage, then fill the gap behind the
+                    // rim. The depth stamp protects the viewing aperture in both draws.
+                    renderTempPart(path);
+                    mask.xScale *= ACOG_FALLBACK_FILL_SCALE;
+                    mask.yScale *= ACOG_FALLBACK_FILL_SCALE;
+                }
+                renderTempPart(path);
+            } finally {
+                mask.xScale = originalXScale;
+                mask.yScale = originalYScale;
+                mask.visible = true;
             }
         }
     }
@@ -499,27 +615,23 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private static int readViewportHeight() {
-        try {
-            java.nio.IntBuffer vp = BufferUtils.createIntBuffer(4);
-            GL11.glGetInteger(GL11.GL_VIEWPORT, vp);
-            if (vp.get(3) > 0) {
-                return vp.get(3);
-            }
-        } catch (Throwable ignored) {
-        }
-        return 480;
+        return readViewportDimension(3, 480);
     }
 
     private static int readViewportWidth() {
+        return readViewportDimension(2, 854);
+    }
+
+    private static int readViewportDimension(int index, int fallback) {
         try {
-            java.nio.IntBuffer vp = BufferUtils.createIntBuffer(4);
-            GL11.glGetInteger(GL11.GL_VIEWPORT, vp);
-            if (vp.get(2) > 0) {
-                return vp.get(2);
-            }
+            // LWJGL 2's glGetInteger overload requires 16 elements even for GL_VIEWPORT.
+            VIEWPORT_BUFFER.clear();
+            GL11.glGetInteger(GL11.GL_VIEWPORT, VIEWPORT_BUFFER);
+            int dimension = VIEWPORT_BUFFER.get(index);
+            return dimension > 0 ? dimension : fallback;
         } catch (Throwable ignored) {
+            return fallback;
         }
-        return 854;
     }
 
     /**
@@ -586,6 +698,77 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         }
     }
 
+    private float[] projectOcularBounds(@Nullable List<BedrockPart> ocularPath) {
+        if (ocularPath == null || ocularPath.isEmpty()) return null;
+        GlStateManager.pushMatrix();
+        try {
+            // Match renderTempPart: ancestors supply transforms only; the ocular root
+            // is rendered regardless of its normally hidden visible flag.
+            for (int i = 0; i < ocularPath.size() - 1; i++) {
+                ocularPath.get(i).translateAndRotateAndScale();
+            }
+            PROJECTION_BUFFER.clear();
+            GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, PROJECTION_BUFFER);
+            PROJECTION_BUFFER.rewind();
+            org.joml.Matrix4f projection = new org.joml.Matrix4f().set(PROJECTION_BUFFER);
+            float[] bounds = {Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY,
+                    Float.NEGATIVE_INFINITY, Float.NEGATIVE_INFINITY};
+            if (!accumulateOcularBounds(ocularPath.get(ocularPath.size() - 1), true, projection, bounds)) {
+                return null;
+            }
+            for (float value : bounds) if (!Float.isFinite(value)) return null;
+            return bounds[2] > bounds[0] && bounds[3] > bounds[1] ? bounds : null;
+        } catch (Throwable throwable) {
+            return null;
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    /** Read the same inflated polygon vertices and transformed visible subtree as render(). */
+    private boolean accumulateOcularBounds(BedrockPart part, boolean forceVisible,
+                                           org.joml.Matrix4f projection, float[] bounds) {
+        if (!forceVisible && !part.visible) return true;
+        if (part.cubes.isEmpty() && part.children.isEmpty()) return true;
+        GlStateManager.pushMatrix();
+        try {
+            part.translateAndRotateAndScale();
+            if (!part.cubes.isEmpty()) {
+                MODEL_VIEW_BUFFER.clear();
+                GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, MODEL_VIEW_BUFFER);
+                MODEL_VIEW_BUFFER.rewind();
+                org.joml.Matrix4f clip = new org.joml.Matrix4f(projection)
+                        .mul(new org.joml.Matrix4f().set(MODEL_VIEW_BUFFER));
+                org.joml.Vector4f point = new org.joml.Vector4f();
+                for (BedrockCube cube : part.cubes) {
+                    for (com.tacz.legacy.client.model.bedrock.BedrockPolygon polygon : cube.getPolygons()) {
+                        if (!polygon.hasGeometricArea()) continue;
+                        for (com.tacz.legacy.client.model.bedrock.BedrockVertex vertex : polygon.vertices) {
+                            point.set(vertex.pos.x() / 16.0f, vertex.pos.y() / 16.0f,
+                                    vertex.pos.z() / 16.0f, 1.0f);
+                            clip.transform(point);
+                            // As upstream: reject the entire ocular if any vertex is
+                            // behind/crossing the camera plane, never bound a partial set.
+                            if (!(point.w > 1.0e-4f) || !Float.isFinite(point.w)
+                                    || !Float.isFinite(point.x) || !Float.isFinite(point.y)
+                                    || !Float.isFinite(point.z)) return false;
+                            float x = (point.x / point.w + 1.0f) * 427.0f;
+                            float y = (1.0f - point.y / point.w) * 240.0f;
+                            if (!Float.isFinite(x) || !Float.isFinite(y)) return false;
+                            bounds[0] = Math.min(bounds[0], x); bounds[1] = Math.min(bounds[1], y);
+                            bounds[2] = Math.max(bounds[2], x); bounds[3] = Math.max(bounds[3], y);
+                        }
+                    }
+                }
+            }
+            for (BedrockPart child : part.children) {
+                if (!accumulateOcularBounds(child, false, projection, bounds)) return false;
+            }
+            return true;
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
     /** 目镜节点自身的立方体优先；空了就往下找子节点（有些镜型把镜片挂在子节点上）。 */
     private static java.util.List<com.tacz.legacy.client.model.bedrock.BedrockCube> collectCubes(BedrockPart part) {
         java.util.List<com.tacz.legacy.client.model.bedrock.BedrockCube> cubes =
@@ -598,25 +781,45 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         return cubes;
     }
 
-    /** 无模板降级时的镜孔半径（根空间单位），与模板路径 renderOcularAndDivision 的圆盘同源。 */
-    private float resolveApertureRadius() {
-        float progress = resolveCurrentAimingProgress();
-        if (progress <= 0.01f) {
-            return 0.0f;
+@Nullable
+    private Vector2f resolveApertureCenter() {
+        float nearest = Float.POSITIVE_INFINITY;
+        Vector2f center = null;
+        for (int i = 0; i < ocularNodePaths.size(); i++) {
+            // For a combined optic, the unmagnified sight has no tube aperture.
+            if (isSight && !scopeOcularFlags.get(i)) continue;
+            float[] bounds = projectOcularBounds(ocularNodePaths.get(i));
+            if (bounds == null) continue;
+            float x = (bounds[0] + bounds[2]) / 854.0f - 1.0f;
+            float y = 1.0f - (bounds[1] + bounds[3]) / 480.0f;
+            float distance = x * x + y * y;
+            if (distance < nearest) {
+                nearest = distance;
+                center = new Vector2f(x, y);
+            }
         }
-        // 模板路径在 z=-90 平面上画半径 80px 的圆盘（按 854x480 画布计）。
-        // 换算成该平面的模型单位需要当前垂直 fov：halfH = 90*tan(fov/2)，unitsPerPx = halfH / 240。
-        // 之前这里写死 0.101（相当于把 fov 当成 30°），但实测开镜后 fov 并不是 30
-        // （HK416 SD 的 zoom_model_fov=60，叠加 iron_zoom 也只是到 40 上下），
-        // 于是圆盘比真正的镜孔小 2~3 倍，深度戳记只挡住中央一小块，镜孔就留成了八边形。
-        // fov 不能靠猜 —— 直接从投影矩阵反算。
-        float fovDegrees = resolveCurrentProjectionFov();
-        float halfHeight = 90.0f * (float) Math.tan(Math.toRadians(fovDegrees * 0.5f));
-        float unitsPerPixel = halfHeight / 240.0f;
-        // 半径按模板路径的 80px 口径取值：这是唯一与「无光影（stencil 模板路径）」
-        // 实拍镜孔尺寸对得上的值。调大到 86/92/100 实测会让镜孔变模糊甚至整片消失，
-        // 边缘仅剩的一小块缺口属于镜筒几何本身，留给后续用几何或 FBO 方案解决。
-        return 80.0f * progress * unitsPerPixel;
+        return center;
+    }
+
+    @Nullable
+    private ScopeGunDepthMask.Aperture prepareDepthAperture(@Nullable Vector2f center, float progress) {
+        boolean projected = center != null;
+        if (center == null) {
+            float[] fallback = projectPathPoint(java.util.Collections.emptyList(), 0.0f,
+                    LEGACY_STAMP_CENTER_Y, DEPTH_STAMP_Z);
+            if (fallback == null) return null;
+            center = new Vector2f(fallback[0] / 427.0f - 1.0f, 1.0f - fallback[1] / 240.0f);
+        }
+        VIEWPORT_BUFFER.clear();
+        GL11.glGetInteger(GL11.GL_VIEWPORT, VIEWPORT_BUFFER);
+        int width = VIEWPORT_BUFFER.get(2);
+        int height = VIEWPORT_BUFFER.get(3);
+        float radius = 80.0f * progress;
+        ScopeGunDepthMask.Aperture aperture = ScopeGunDepthMask.create(center.x, center.y, radius, width, height);
+        if (aperture != null) {
+            logApertureProbe(aperture, radius, projected, width, height, ScopeGunDepthMask.isRetaining(), progress);
+        }
+        return aperture;
     }
 
     /**
@@ -638,86 +841,21 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         return (float) Math.toDegrees(2.0 * Math.atan(1.0 / m11));
     }
 
-    private static final java.util.concurrent.atomic.AtomicBoolean STAMP_PROBE_LOGGED = new java.util.concurrent.atomic.AtomicBoolean();
-    /** 镜孔半径/当前 fov 的诊断输出节流（每秒最多一条，开镜后才打印）。 */
-    private static volatile long apertureProbeLast = 0L;
+    private long apertureProbeLast;
 
-    /**
-     * 用深度缓冲冒充模板：在镜孔圆盘内把深度写成 depthValue（0 = 最近，1 = 最远），
-     * 不写颜色。之后渲染的镜筒内壁在镜孔区域内深度测试失败，不会遮挡世界。
-     */
-    private void stampLensDepth(float cx, float cy, float z, float radius, float depthValue, boolean debug) {
-        net.minecraft.util.ResourceLocation maskTexture = ensureScopeMaskTexture();
-        if (maskTexture == null) {
-            return;
-        }
-        FloatBuffer range = DEPTH_RANGE_BUFFER;
-        range.clear();
-        GL11.glGetFloat(GL11.GL_DEPTH_RANGE, range);
-        range.rewind();
-        float oldNear = range.get(0);
-        float oldFar = range.get(1);
-        int oldFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC);
-        boolean oldDepthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
-        // 这段几何要绑一张纯黑遮罩纹理、还要改 cull/blend/depth。以前只恢复了深度那几项，
-        // 纹理绑定一漏，紧随其后的 super.render() 就用这张 16x16 纯黑图把整个镜身画黑了
-        // （和圆盘那两处同一个 bug 类，那两处已修，这里当时没跟上）。
-        int oldTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        boolean oldCull = GL11.glIsEnabled(GL11.GL_CULL_FACE);
-        boolean oldBlend = GL11.glIsEnabled(GL11.GL_BLEND);
-        boolean oldTexture2D = GL11.glIsEnabled(GL11.GL_TEXTURE_2D);
-
-        Minecraft.getMinecraft().getTextureManager().bindTexture(maskTexture);
-        if (debug && STAMP_PROBE_LOGGED.compareAndSet(false, true)) {
-            System.out.println("[OpticProbe] stamp cx=" + cx + " cy=" + cy + " z=" + z + " radius=" + radius
-                + " depth=" + depthValue + " progress=" + resolveCurrentAimingProgress());
-        }
-        GlStateManager.enableTexture2D();
-        GlStateManager.disableCull();
-        GlStateManager.disableBlend();
-        GlStateManager.enableDepth();
-        // 调试开关：打开颜色写入，用黑圆盘直接看位置和大小
-        GlStateManager.colorMask(debug, debug, debug, debug);
-        GlStateManager.depthMask(true);
-        GlStateManager.depthFunc(GL11.GL_ALWAYS);
-        GL11.glDepthRange(depthValue, depthValue);
-        try {
-            // 用立即模式而不是 Tessellator：光影管线会按顶点格式重排 gbuffers_hand 的批次，
-            // POSITION_TEX_NORMAL 的圆盘有一整块三角形被丢弃，镜孔边缘就出现直边缺口。
-            GL11.glBegin(GL11.GL_TRIANGLE_FAN);
-            GL11.glTexCoord2f(0.5F, 0.5F);
-            GL11.glVertex3f(cx, cy, z);
-            for (int i = 0; i <= 64; i++) {
-                double angle = i * (Math.PI * 2.0 / 64.0);
-                GL11.glTexCoord2f(0.5F, 0.5F);
-                GL11.glVertex3f(cx + radius * (float) Math.cos(angle),
-                    cy + radius * (float) Math.sin(angle), z);
-            }
-            GL11.glEnd();
-        } finally {
-            GL11.glDepthRange(oldNear, oldFar);
-            GlStateManager.depthFunc(oldFunc);
-            GlStateManager.depthMask(oldDepthMask);
-            GlStateManager.colorMask(true, true, true, true);
-            // 开关状态用 GlStateManager 恢复（改动也是它做的，缓存和硬件才对得上）
-            if (oldCull) {
-                GlStateManager.enableCull();
-            } else {
-                GlStateManager.disableCull();
-            }
-            if (oldBlend) {
-                GlStateManager.enableBlend();
-            } else {
-                GlStateManager.disableBlend();
-            }
-            if (oldTexture2D) {
-                GlStateManager.enableTexture2D();
-            } else {
-                GlStateManager.disableTexture2D();
-            }
-            // 纹理绑定用裸 GL 读写两端对称，不会引入新的缓存偏差
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, oldTexture);
-        }
+    private void logApertureProbe(ScopeGunDepthMask.Aperture aperture, float radius,
+                                  boolean projected, int width, int height, boolean retained, float progress) {
+        if (!probeEnabled("apertureprobe")) return;
+        long now = System.currentTimeMillis();
+        if (now - apertureProbeLast < 250L) return;
+        apertureProbeLast = now;
+        System.out.println("[OpticProbe] aperture attachment=" + resolveAttachmentDebugId()
+                + " center=" + aperture.centerX + "," + aperture.centerY + " radius=" + radius
+                + " screen=" + ((aperture.centerX + 1.0f) * 427.0f) + "," + ((1.0f - aperture.centerY) * 240.0f)
+                + " source=" + (projected ? "ocular" : "legacy")
+                + " viewport=" + width + "x" + height
+                + " fov=" + resolveCurrentProjectionFov() + " progress=" + progress
+                + " scope=" + (retained ? "gun" : "attachment"));
     }
 
     @Nullable
@@ -1074,6 +1212,8 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         if (maskTextureLocation != null) {
             return maskTextureLocation;
         }
+        int savedActive = GL11.glGetInteger(org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE);
+        int savedTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         try {
             java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
             for (int y = 0; y < 16; y++) {
@@ -1086,6 +1226,10 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             return maskTextureLocation;
         } catch (Throwable throwable) {
             return null;
+        } finally {
+            GlStateManager.setActiveTexture(savedActive);
+            GlStateManager.bindTexture(savedTexture);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, savedTexture);
         }
     }
 
@@ -1182,6 +1326,8 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private void renderOcularAndDivision(boolean selective) {
+        // Count all stencil contributors before selective/fan filtering.
+        com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularModelCount(ocularNodePaths.size());
         if (ocularNodePaths.isEmpty()) {
             return;
         }
@@ -1194,10 +1340,13 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
         // 眼盒圆盘必须带合法 texcoord 并绑一张不透明纹理：光影包的 gbuffers program 无条件采样，
         // 纯 POSITION_COLOR 几何取到未定义 UV 后会被按 alpha 丢弃，模板反转整片不发生
         // （实测症状：镜内全黑，或从圆心发散的放射状噪点）。
+        int texBeforeDisc = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+        int activeBeforeDisc = GL11.glGetInteger(org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE);
+        int completedFans = 0;
+        try {
         net.minecraft.util.ResourceLocation opaqueMask = ensureScopeMaskTexture();
         // 画完必须把纹理绑定还回去，否则后面的 ocular/division 会一直采样这张 16x16 纯黑遮罩，
         // 整个镜孔被画黑（本轮「镜内全黑」的真正原因，与光影包的 discard 无关）。
-        int texBeforeDisc = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         if (opaqueMask != null) {
             Minecraft.getMinecraft().getTextureManager().bindTexture(opaqueMask);
         }
@@ -1216,6 +1365,35 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             if (!(radius > 0.01f)) {
                 continue;
             }
+            // OPT-GEOM v16：中心/半径=投影 fan 圆盘实际顶点（节点局部 (centerX±radius, centerY, -90)
+            // 与 renderOcular buffer.pos 同坐标系同 scale 同深度）→ 屏幕→画布。
+            // v15 错误算法（translate(radius,0,0) 裸投影）在近相机距下透视 scale 爆炸 95117。
+            float[] bounds = projectOcularBounds(ocularNodePaths.get(i));
+            if (bounds != null) {
+                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularBounds(bounds[0], bounds[1], bounds[2], bounds[3]);
+            } else {
+                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularBounds(Float.NaN, Float.NaN, Float.NaN, Float.NaN);
+            }
+            // The fan below uses the CURRENT matrix, not an additional ocular-node transform.
+            float[] canvasCenter = projectPathPoint(java.util.Collections.emptyList(), centerX, centerY, -90.0f);
+            float[] canvasEdge = projectPathPoint(java.util.Collections.emptyList(), centerX + radius, centerY, -90.0f);
+            if (canvasCenter != null && canvasEdge != null) {
+                float dx = canvasEdge[0] - canvasCenter[0];
+                float dy = canvasEdge[1] - canvasCenter[1];
+                float canvasRadius = (float) Math.hypot(dx, dy);
+                // OPT-GEOM v20（V06/§73.4-① 修复，对齐上游 Lens 半径语义）：SDF 半径取
+                // "镜片开口（ocular 立方体）的投影半径"，不再取超尺寸 fan 圆盘的投影——
+                // fan 圆盘为模板覆盖而放大（resolveEyeBoxRadius 的 legacy×4 clamp），
+                // 其投影远超镜孔（实测 amg_10 3775 vs 基准 393），contour 缺席路径下
+                // distanceToEdge 恒≈1 → distortion/aberration/vignette 全部失效。
+                // fan 投影半径保留为上界兜底（投影失败/异常配置时回退旧行为）。
+                float cubeRadiusCanvas = projectOcularRadiusPx(ocularNodePaths.get(i)) * (480.0f / readViewportHeight());
+                float lensRadiusCanvas = cubeRadiusCanvas > 0.5f
+                        ? Math.min(cubeRadiusCanvas, canvasRadius)
+                        : canvasRadius;
+                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcular(
+                        canvasCenter[0], canvasCenter[1], lensRadiusCanvas);
+            }
             buffer.begin(GL11.GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION_TEX_NORMAL);
             buffer.pos(centerX, centerY, -90.0D).tex(0.5D, 0.5D).normal(0.0F, 0.0F, -1.0F).endVertex();
             for (int j = 0; j <= 90; j++) {
@@ -1226,9 +1404,19 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
                     .tex(0.5D, 0.5D).normal(0.0F, 0.0F, -1.0F).endVertex();
             }
             tessellator.draw();
+            if (opaqueMask != null) completedFans++;
         }
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, texBeforeDisc);
-        GlStateManager.enableTexture2D();
+        com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureStencilAperture();
+        } finally {
+            GlStateManager.setActiveTexture(activeBeforeDisc);
+            GlStateManager.bindTexture(texBeforeDisc);
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, texBeforeDisc);
+            GlStateManager.enableTexture2D();
+            GlStateManager.depthMask(true);
+            GlStateManager.colorMask(true, true, true, true);
+            GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP);
+        }
+        com.tacz.legacy.client.model.functional.ScopeGunStencil.written(ocularNodePaths.size(), completedFans);
 
         GlStateManager.depthMask(true);
         GlStateManager.colorMask(true, true, true, true);
@@ -1269,6 +1457,53 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             MODEL_VIEW_BUFFER.rewind();
             Matrix4f matrix = new Matrix4f().set(MODEL_VIEW_BUFFER);
             return new Vector3f(matrix.m30(), matrix.m31(), matrix.m32());
+        } finally {
+            GlStateManager.popMatrix();
+        }
+    }
+
+    /**
+     * OPT-GEOM：同帧完整节点变换累积 + P*M 透视投影。
+     * 在当前 MODELVIEW/PROJECTION 下重放 path 变换并施加局部偏移 (dx,dy,dz)，
+     * 把结果点 gluProject 到窗口像素，换算 854x480 基准画布坐标（top-down，y=0 顶）。
+     * 返回 [canvasX, canvasY]；矩阵不可逆/投影失败返回 null。
+     */
+    private float[] projectPathPoint(List<BedrockPart> path, float dx, float dy, float dz) {
+        GlStateManager.pushMatrix();
+        try {
+            for (BedrockPart part : path) {
+                part.translateAndRotateAndScale();
+            }
+            if (dx != 0f || dy != 0f || dz != 0f) {
+                GlStateManager.translate(dx, dy, dz);
+            }
+            java.nio.FloatBuffer mv = MODEL_VIEW_BUFFER;
+            mv.clear();
+            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, mv);
+            java.nio.FloatBuffer proj = PROJECTION_BUFFER;
+            proj.clear();
+            GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, proj);
+            java.nio.IntBuffer vp = VIEWPORT_BUFFER;
+            vp.clear();
+            GL11.glGetInteger(GL11.GL_VIEWPORT, vp);
+            java.nio.FloatBuffer win = org.lwjgl.BufferUtils.createFloatBuffer(3);
+            mv.rewind();
+            proj.rewind();
+            vp.rewind();
+            if (!org.lwjgl.util.glu.GLU.gluProject(0f, 0f, 0f, mv, proj, vp, win)) {
+                return null;
+            }
+            float winX = win.get(0);
+            float winY = win.get(1); // bottom-up
+            float viewW = vp.get(2);
+            float viewH = vp.get(3);
+            if (viewW <= 0f || viewH <= 0f) {
+                return null;
+            }
+            // 窗口物理像素 → 854x480 基准画布（与 GUI scale 无关的归一基准；y 转 top-down）
+            float canvasX = winX * 854f / viewW;
+            float canvasY = 480f - winY * 480f / viewH;
+            return new float[]{canvasX, canvasY};
         } finally {
             GlStateManager.popMatrix();
         }

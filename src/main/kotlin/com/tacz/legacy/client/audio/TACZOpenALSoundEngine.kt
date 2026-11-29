@@ -13,6 +13,7 @@ import com.tacz.legacy.client.sound.GunPackAssetLocator
 import com.tacz.legacy.client.sound.TACZClientSoundHandle
 import com.tacz.legacy.common.foundation.FocusedSmokeRuntime
 import net.minecraft.entity.Entity
+import net.minecraft.entity.EntityLivingBase
 import net.minecraft.util.ResourceLocation
 import org.apache.logging.log4j.Marker
 import org.apache.logging.log4j.MarkerManager
@@ -68,6 +69,24 @@ internal object TACZOpenALSoundEngine {
 
     /** 解码失败过的音效：负缓存，避免损坏的 ogg 每次开火都重解一遍。 */
     private val failedBuffers: MutableSet<ResourceLocation> = ConcurrentHashMap.newKeySet()
+
+    // ---- AU01/AU03（对齐上游 EntityTrackingGunSoundInstance + SoundPlayManager 配额）----
+    /** AU01：实体跟踪中的 source（弱引用实体；tick 更新坐标/死亡移除停声）。 */
+    private class TrackedSource(
+        val sourceId: Int,
+        val entityRef: java.lang.ref.WeakReference<Entity>,
+        val entityId: Int,
+        val soundId: ResourceLocation,
+        val maxDistance: Float,
+    )
+
+    private val trackedSources = ArrayList<TrackedSource>()
+
+    /** AU03：按 (entityId, soundId) 记录活跃 source 队列（老→新），超额停最老。 */
+    private val concurrencyQueues = HashMap<Long, ArrayDeque<Int>>()
+
+    /** 上游 SoundConfig.HighFrequencySoundConcurrencyLimit 默认 4。 */
+    internal const val HIGH_FREQUENCY_CONCURRENCY_LIMIT: Int = 4
 
     /**
      * "这个 id 属于当前上下文"的哨兵 buffer。
@@ -307,6 +326,7 @@ internal object TACZOpenALSoundEngine {
 
     @JvmStatic
     fun tick() {
+        tickTrackedSources()
         if (!contextDiagnosticLogged) {
             contextDiagnosticLogged = true
             TACZLegacy.logger.info(
@@ -331,6 +351,8 @@ internal object TACZOpenALSoundEngine {
         pitch: Float,
         distance: Int,
         assetLocation: ResourceLocation?,
+        trackEntity: Boolean = false,
+        concurrencyLimit: Int = 0,
     ): TACZClientSoundHandle? {
         // 上下文换过就重来：旧 buffer 已随上下文销毁
         syncContextGeneration()
@@ -346,6 +368,36 @@ internal object TACZOpenALSoundEngine {
         var bufferId = soundBuffers[soundId] ?: loadBufferLazily(soundId, assetLocation) ?: return null
         cleanupFinishedSources()
         trimOldestSourceIfNeeded()
+        pruneConcurrencyQueues()
+        if (entity != null && concurrencyLimit > 0) {
+            // AU03（上游 limitConcurrentGunSound）：同 (实体, 音效) 键的活跃 source 超限时停最老
+            val key = concurrencyKey(entity.entityId, soundId)
+            val queue = concurrencyQueues[key]
+            if (queue != null) {
+                var activeForKey = 0
+                val it2 = queue.iterator()
+                while (it2.hasNext()) {
+                    val sid = it2.next()
+                    if (activeSources.contains(sid) && AL10.alIsSource(sid)
+                        && AL10.alGetSourcei(sid, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING
+                    ) {
+                        activeForKey++
+                    } else {
+                        it2.remove()
+                    }
+                }
+                if (queue.isEmpty()) {
+                    concurrencyQueues.remove(key)
+                }
+                var toStop = activeForKey - concurrencyLimit + 1
+                while (toStop > 0 && queue.isNotEmpty()) {
+                    val oldest = queue.removeFirst()
+                    stopSource(oldest)
+                    trackedSources.removeAll { it.sourceId == oldest }
+                    toStop--
+                }
+            }
+        }
 
         AL10.alGetError()
         val sourceId = AL10.alGenSources()
@@ -378,19 +430,33 @@ internal object TACZOpenALSoundEngine {
                     return null
                 }
             }
-            AL10.alSourcef(sourceId, AL10.AL_GAIN, volume.coerceIn(0f, 1f))
-            AL10.alSourcef(sourceId, AL10.AL_PITCH, pitch.coerceIn(0.5f, 2f))
-
+            var effectiveVolume = volume.coerceIn(0f, 1f)
             if (entity == null || distance <= 0) {
                 AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_TRUE)
                 AL10.alSource3f(sourceId, AL10.AL_POSITION, 0f, 0f, 0f)
+                AL10.alSourcef(sourceId, AL10.AL_GAIN, effectiveVolume)
             } else {
+                // AU02（上游 GunSoundInstance 构造）：Attenuation.NONE + 手动响度曲线
+                // effective = (volume * (1 - min(1, d/D)))²，按监听者（本地玩家）与实体的距离在创建时结算
+                var d = 1.0f
+                val listener = net.minecraft.client.Minecraft.getMinecraft().player
+                if (listener != null) {
+                    d = kotlin.math.sqrt(
+                        (listener.posX - entity.posX) * (listener.posX - entity.posX)
+                            + (listener.posY - entity.posY) * (listener.posY - entity.posY)
+                            + (listener.posZ - entity.posZ) * (listener.posZ - entity.posZ),
+                    ).toFloat()
+                }
+                effectiveVolume = EntitySoundAttenuation.gain(effectiveVolume, d, distance.toFloat())
                 AL10.alSourcei(sourceId, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE)
                 AL10.alSource3f(sourceId, AL10.AL_POSITION, entity.posX.toFloat(), entity.posY.toFloat(), entity.posZ.toFloat())
-                AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 1f)
-                AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, max(1f, distance / 8f))
+                // 禁额外衰减：rolloff=0 时 OpenAL 对距离无缩放，响度完全由上面的曲线决定
+                AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0f)
+                AL10.alSourcef(sourceId, AL10.AL_REFERENCE_DISTANCE, max(1f, distance.toFloat()))
                 AL10.alSourcef(sourceId, AL10.AL_MAX_DISTANCE, max(1f, distance.toFloat()))
+                AL10.alSourcef(sourceId, AL10.AL_GAIN, effectiveVolume.coerceIn(0f, 1f))
             }
+            AL10.alSourcef(sourceId, AL10.AL_PITCH, pitch.coerceIn(0.5f, 2f))
 
             AL10.alSourcePlay(sourceId)
             if (AL10.alGetError() != AL10.AL_NO_ERROR) {
@@ -399,6 +465,15 @@ internal object TACZOpenALSoundEngine {
             }
 
             activeSources.add(sourceId)
+            // AU03：计入并发配额队列
+            if (entity != null && concurrencyLimit > 0) {
+                concurrencyQueues.getOrPut(concurrencyKey(entity.entityId, soundId)) { ArrayDeque() }
+                    .addLast(sourceId)
+            }
+            // AU01：长音源实体跟踪（上游 EntityTrackingGunSoundInstance）
+            if (trackEntity && entity != null && distance > 0 && entity.isEntityAlive) {
+                trackedSources.add(TrackedSource(sourceId, java.lang.ref.WeakReference(entity), entity.entityId, soundId, distance.toFloat()))
+            }
             if (FocusedSmokeRuntime.enabled) {
                 FocusedSmokeRuntime.markAudioPlaybackObserved("location=$soundId class=TACZOpenALSoundHandle")
             }
@@ -529,6 +604,74 @@ internal object TACZOpenALSoundEngine {
         }
     }
 
+    /** AU01（上游 EntityTrackingGunSoundInstance.tick）：每 tick 更新跟踪 source 坐标到实体眼位；
+     * 实体移除/死亡 → 停声；自然播放结束 → 从跟踪表移除。 */
+    private fun tickTrackedSources() {
+        if (trackedSources.isEmpty()) {
+            return
+        }
+        if (!isOpenAlAvailable()) {
+            trackedSources.clear()
+            return
+        }
+        val iter = trackedSources.iterator()
+        while (iter.hasNext()) {
+            val tracked = iter.next()
+            val entity = tracked.entityRef.get()
+            val dead = entity == null || entity.isDead || entity.isDead2Check() || !entity.isEntityAlive
+            val playing = AL10.alIsSource(tracked.sourceId)
+                && AL10.alGetSourcei(tracked.sourceId, AL10.AL_SOURCE_STATE) == AL10.AL_PLAYING
+            if (dead || !playing) {
+                if (dead && playing) {
+                    stopSource(tracked.sourceId)
+                }
+                iter.remove()
+                continue
+            }
+            AL10.alSource3f(
+                tracked.sourceId,
+                AL10.AL_POSITION,
+                entity!!.posX.toFloat(),
+                (entity.posY + entity.getEyeHeight()).toFloat(),
+                entity.posZ.toFloat(),
+            )
+        }
+    }
+
+    /** 1.12 EntityLivingBase 死亡判定（isDead 字段 + health 防御）。 */
+    private fun Entity.isDead2Check(): Boolean {
+        val living = this as? EntityLivingBase ?: return false
+        return living.isDead || living.health <= 0f
+    }
+
+    /** AU03：清理已结束的 (实体,音效) 队列条目。 */
+    private fun pruneConcurrencyQueues() {
+        if (concurrencyQueues.isEmpty()) {
+            return
+        }
+        val entryIter = concurrencyQueues.entries.iterator()
+        while (entryIter.hasNext()) {
+            val entry = entryIter.next()
+            val q = entry.value
+            val it2 = q.iterator()
+            while (it2.hasNext()) {
+                val sid = it2.next()
+                if (!activeSources.contains(sid)
+                    || !AL10.alIsSource(sid)
+                    || AL10.alGetSourcei(sid, AL10.AL_SOURCE_STATE) != AL10.AL_PLAYING
+                ) {
+                    it2.remove()
+                }
+            }
+            if (q.isEmpty()) {
+                entryIter.remove()
+            }
+        }
+    }
+
+    private fun concurrencyKey(entityId: Int, soundId: ResourceLocation): Long =
+        (entityId.toLong() shl 32) or (soundId.hashCode().toLong() and 0xFFFFFFFFL).let { it xor (it ushr 32) }
+
     internal fun stopSource(sourceId: Int) {
         // 只处理还属于当前上下文的 source。上下文被 vanilla 重启后 activeSources 已被清空，
         // 这时拿旧 id 去 alSourceStop/alDeleteSources 可能误伤新上下文里别人的 source。
@@ -559,15 +702,28 @@ internal object TACZOpenALSoundEngine {
         if (assetLocation == null) {
             return null
         }
+        val missProbe = java.lang.Boolean.getBoolean("tacz.audioMissProbe")
+        val missStart = if (missProbe) System.nanoTime() else 0L
+        var openNanos = 0L
+        var decodeNanos = 0L
         val pcm = runCatching {
-            GunPackAssetLocator.openResource(lastPackSources, assetLocation)?.use(::decodeOggToPcm)
+            val openStart = if (missProbe) System.nanoTime() else 0L
+            val stream = try { GunPackAssetLocator.openResource(lastPackSources, assetLocation) }
+            finally { if (missProbe) openNanos = System.nanoTime() - openStart }
+            stream?.use {
+                val decodeStart = if (missProbe) System.nanoTime() else 0L
+                try { decodeOggToPcm(it) }
+                finally { if (missProbe) decodeNanos = System.nanoTime() - decodeStart }
+            }
         }.getOrNull()
         if (pcm == null) {
             // 只有"读不到 / 解不开"才值得负缓存：重试多少次结果都一样。
             failedBuffers.add(soundId)
             return null
         }
+        val uploadStart = if (missProbe) System.nanoTime() else 0L
         val bufferId = createOpenAlBuffer(pcm)
+        val uploadNanos = if (missProbe) System.nanoTime() - uploadStart else 0L
         if (bufferId == null) {
             // AL 侧的失败可能是瞬时的（上下文正在切换、显存/内存紧张），
             // 不能进 failedBuffers，否则这个音效在本次运行里就永久哑了。
@@ -579,6 +735,13 @@ internal object TACZOpenALSoundEngine {
         sentinelBuffer = ensureSentinelBuffer()
         soundBuffers[soundId] = bufferId
         // 每个音效只会走到这里一次（之后命中缓存），用来确认"上下文失效后重建"确实生效
+        if (missProbe) {
+            val totalNanos = System.nanoTime() - missStart
+            TACZLegacy.logger.info(MARKER,
+                "[AudioMissProbe] id={} thread={} openMs={} decodeMs={} uploadMs={} totalMs={} pcmBytes={}",
+                soundId, Thread.currentThread().name, openNanos / 1_000_000.0, decodeNanos / 1_000_000.0,
+                uploadNanos / 1_000_000.0, totalNanos / 1_000_000.0, pcm.data.size)
+        }
         TACZLegacy.logger.info(MARKER, "Rebuilt gun-pack audio buffer on demand: {}", soundId)
         return bufferId
     }
