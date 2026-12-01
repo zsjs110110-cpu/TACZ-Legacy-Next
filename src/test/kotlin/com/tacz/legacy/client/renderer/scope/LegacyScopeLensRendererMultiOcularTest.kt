@@ -20,14 +20,14 @@ class LegacyScopeLensRendererMultiOcularTest {
     fun `multiple oculars accumulate in capture order`() {
         LegacyScopeLensRenderer.beginFrame()
         LegacyScopeLensRenderer.beginAttachmentRender(null, config())
-        LegacyScopeLensRenderer.captureOcular(100f, 240f, 60f)
-        LegacyScopeLensRenderer.captureOcular(500f, 240f, 30f)
+        LegacyScopeLensRenderer.captureOcular(1, 40f, 181f, 160f, 299f, true)
+        LegacyScopeLensRenderer.captureOcular(3, 470f, 210f, 530f, 270f, false)
         val oculars = LegacyScopeLensRenderer.debugOculars()
-        assertEquals("双目镜按捕获顺序累积（上游 LENSES 列表语义）", 2, oculars.size)
-        assertEquals(100f, oculars[0].canvasX, 0f)
-        assertEquals(60f, oculars[0].canvasRadius, 0f)
-        assertEquals(500f, oculars[1].canvasX, 0f)
-        assertEquals(30f, oculars[1].canvasRadius, 0f)
+        assertEquals(listOf(1, 3), oculars.map { it.stencilId })
+        assertEquals(181f, oculars[0].top, 0f)
+        assertEquals(299f, oculars[0].bottom, 0f)
+        assertTrue(oculars[0].exactBounds)
+        assertFalse(oculars[1].exactBounds)
         LegacyScopeLensRenderer.endAttachmentRender()
         LegacyScopeLensRenderer.beginFrame()
     }
@@ -36,7 +36,7 @@ class LegacyScopeLensRendererMultiOcularTest {
     fun `beginFrame clears the ocular list`() {
         LegacyScopeLensRenderer.beginFrame()
         LegacyScopeLensRenderer.beginAttachmentRender(null, config())
-        LegacyScopeLensRenderer.captureOcular(200f, 200f, 50f)
+        LegacyScopeLensRenderer.captureOcular(1, 150f, 150f, 250f, 250f, true)
         assertTrue(LegacyScopeLensRenderer.debugOculars().isNotEmpty())
         LegacyScopeLensRenderer.endAttachmentRender()
         LegacyScopeLensRenderer.beginFrame()
@@ -48,12 +48,11 @@ class LegacyScopeLensRendererMultiOcularTest {
     fun `invalid ocular captures are rejected`() {
         LegacyScopeLensRenderer.beginFrame()
         LegacyScopeLensRenderer.beginAttachmentRender(null, config())
-        LegacyScopeLensRenderer.captureOcular(Float.NaN, 100f, 50f)
-        LegacyScopeLensRenderer.captureOcular(100f, Float.POSITIVE_INFINITY, 50f)
-        LegacyScopeLensRenderer.captureOcular(100f, 100f, 0.01f)
-        LegacyScopeLensRenderer.captureOcular(100f, 100f, -5f)
-        assertTrue("NaN/非有限/半径过小一律拒收（capture 门槛与遮罩 fan 的 continue 对齐）",
-            LegacyScopeLensRenderer.debugOculars().isEmpty())
+        LegacyScopeLensRenderer.captureOcular(1, Float.NaN, 50f, 150f, 150f, true)
+        LegacyScopeLensRenderer.captureOcular(1, 50f, Float.POSITIVE_INFINITY, 150f, 150f, true)
+        LegacyScopeLensRenderer.captureOcular(1, 50f, 50f, 50f, 150f, true)
+        LegacyScopeLensRenderer.captureOcular(128, 50f, 50f, 150f, 150f, true)
+        assertTrue(LegacyScopeLensRenderer.debugOculars().isEmpty())
         assertFalse(LegacyScopeLensRenderer.debugHasCapture())
         LegacyScopeLensRenderer.endAttachmentRender()
         LegacyScopeLensRenderer.beginFrame()
@@ -63,7 +62,7 @@ class LegacyScopeLensRendererMultiOcularTest {
     fun `capture without lens config is a no-op`() {
         LegacyScopeLensRenderer.beginFrame()
         // 未 beginAttachmentRender（lensConfig=null）：上游 EXPERIMENTAL_SCOPE_LENS 关闭语义
-        LegacyScopeLensRenderer.captureOcular(100f, 100f, 50f)
+        LegacyScopeLensRenderer.captureOcular(1, 50f, 50f, 150f, 150f, true)
         assertTrue("无配置时 capture 不入列表（镜头 pass 跳过）", LegacyScopeLensRenderer.debugOculars().isEmpty())
         LegacyScopeLensRenderer.beginFrame()
     }
