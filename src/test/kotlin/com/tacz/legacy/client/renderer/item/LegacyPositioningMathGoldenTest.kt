@@ -4,6 +4,7 @@ import com.tacz.legacy.client.model.bedrock.BedrockPart
 import org.joml.Matrix4f
 import org.joml.Vector3f
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 /**
@@ -50,6 +51,19 @@ class LegacyPositioningMathGoldenTest {
                 assertEquals("matrix[$row][$col]", expected.get(row, col), actual.get(row, col), tolerance)
             }
         }
+    }
+
+    @Test
+    fun `held item grip maps to the hand with nested bones and display scale`() {
+        val parent = part(0f, 24f, -8f, initRotY = 0.3f)
+        val grip = part(0f, -6.875f, 5.35f, initRotZ = 0.2f)
+        grip.offsetY = 0.1f
+        grip.xScale = 1.4f
+        val path = listOf(parent, grip)
+        val scale = Vector3f(0.6f, 0.8f, 1f)
+        val held = LegacyPositioningMath.buildHeldItemMatrix(path, scale)
+        assertNotNull(held)
+        assertMatrixNear(Matrix4f().scaling(scale), held!!.mul(LegacyPositioningMath.runtimeChainMatrix(path)))
     }
 
     // ---------- Q1：单位缩放 + 无旋转 ----------
