@@ -40,7 +40,7 @@ internal object ScopeApertureDistance {
         return false
     }
 
-    fun generate(mask: Int, screenW: Int, screenH: Int, x: Int, y: Int, w: Int, h: Int) {
+    fun generate(mask: Int, ocularId: Int, screenW: Int, screenH: Int, x: Int, y: Int, w: Int, h: Int) {
         beginFrame()
         val layout = ScopeContourLayout.create(screenW, screenH, x, y, w, h) ?: return
         if (!GLContext.getCapabilities().OpenGL30 || mask <= 0) return
@@ -91,6 +91,7 @@ internal object ScopeApertureDistance {
             GL11.glBindTexture(GL11.GL_TEXTURE_2D, mask)
             GL20.glUseProgram(seedProgram)
             GL20.glUniform1i(GL20.glGetUniformLocation(seedProgram, "Source"), 0)
+            GL20.glUniform1f(GL20.glGetUniformLocation(seedProgram, "OcularId"), ocularId.toFloat())
             GL20.glUniform2f(GL20.glGetUniformLocation(seedProgram, "SourceSize"), screenW.toFloat(), screenH.toFloat())
             GL20.glUniform2f(GL20.glGetUniformLocation(seedProgram, "MapSize"), mw.toFloat(), mh.toFloat())
             GL20.glUniform4f(GL20.glGetUniformLocation(seedProgram, "MaskRect"), x.toFloat(), y.toFloat(), w.toFloat(), h.toFloat())
@@ -223,6 +224,7 @@ internal object ScopeApertureDistance {
     private const val SEED = """
         #version 120
         uniform sampler2D Source;
+        uniform float OcularId;
         uniform vec2 SourceSize;
         uniform vec2 MapSize;
         uniform vec4 MaskRect;
@@ -230,11 +232,11 @@ internal object ScopeApertureDistance {
             vec2 pixel = floor(gl_FragCoord.xy);
             vec2 source = MaskRect.xy + (pixel + 0.5) / MapSize * MaskRect.zw;
             vec2 texel = floor(clamp(source, vec2(0.0), SourceSize - 1.0));
-            float mask = texture2D(Source, (texel + 0.5) / SourceSize).r;
+            float id = floor(texture2D(Source, (texel + 0.5) / SourceSize).g * 255.0 + 0.5);
             vec2 coordinate = pixel + 1.0;
             vec2 high = floor(coordinate / 256.0);
             vec2 low = mod(coordinate, 256.0);
-            gl_FragColor = mask < 0.5 ? vec4(high.x, low.x, high.y, low.y) / 255.0 : vec4(0.0);
+            gl_FragColor = id != OcularId ? vec4(high.x, low.x, high.y, low.y) / 255.0 : vec4(0.0);
         }
     """
     private const val FLOOD = """

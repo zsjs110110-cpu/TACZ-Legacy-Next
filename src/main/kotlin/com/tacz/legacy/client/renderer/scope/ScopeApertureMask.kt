@@ -2,13 +2,12 @@ package com.tacz.legacy.client.renderer.scope
 
 import org.lwjgl.opengl.*
 
-/** Same-frame raster aperture, copied after the actual ocular stencil intersection.
+/** Same-frame ocular IDs. Red stores visible coverage and green stores the full silhouette.
  * Raw GL state is restored without touching Minecraft's cached state. GL 3 only;
  * unsupported contexts fail closed rather than substituting a guessed circle.
  */
 internal object ScopeApertureMask {
     var texture = 0; private set
-    var fullTexture = 0; private set
     var valid = false; private set
     private var fbo = 0
     private var stencil = 0
@@ -33,8 +32,9 @@ internal object ScopeApertureMask {
 
     fun matches(w: Int, h: Int): Boolean = valid && width == w && height == h
 
-    fun capture(w: Int, h: Int) {
+    fun capture(w: Int, h: Int, ocularIds: List<Int>) {
         valid = false
+        if (ocularIds.isEmpty()) return
         val fault = if (faultMarker?.isFile == true) faultMarker.readText().trim() else ""
         if (fault == "allocation") { width = 0; height = 0 }
         if (!GLContext.getCapabilities().OpenGL30 || w <= 0 || h <= 0 || GL11.glGetInteger(GL11.GL_STENCIL_BITS) < 8) return
@@ -52,6 +52,7 @@ internal object ScopeApertureMask {
         val oldProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)
         val oldMode = GL11.glGetInteger(GL11.GL_MATRIX_MODE)
         val oldRenderbuffer = GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING)
+        val oldSrgb = GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB)
         var projection = false
         var modelview = false
         GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS)
@@ -60,7 +61,6 @@ internal object ScopeApertureMask {
             if (fbo == 0) {
                 fbo = GL30.glGenFramebuffers()
                 texture = GL11.glGenTextures()
-                fullTexture = GL11.glGenTextures()
                 stencil = GL30.glGenRenderbuffers()
             }
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fbo)
@@ -72,13 +72,6 @@ internal object ScopeApertureMask {
                 GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE)
                 GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, if (fault == "allocation") -1 else w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, null as java.nio.ByteBuffer?)
                 GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT0, GL11.GL_TEXTURE_2D, texture, 0)
-                GL11.glBindTexture(GL11.GL_TEXTURE_2D, fullTexture)
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER, GL11.GL_NEAREST)
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_NEAREST)
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL12.GL_CLAMP_TO_EDGE)
-                GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL12.GL_CLAMP_TO_EDGE)
-                GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8, w, h, 0, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, null as java.nio.ByteBuffer?)
-                GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER, GL30.GL_COLOR_ATTACHMENT1, GL11.GL_TEXTURE_2D, fullTexture, 0)
                 GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, stencil)
                 GL30.glRenderbufferStorage(GL30.GL_RENDERBUFFER, GL30.GL_DEPTH24_STENCIL8, w, h)
                 GL30.glFramebufferRenderbuffer(GL30.GL_FRAMEBUFFER, GL30.GL_DEPTH_STENCIL_ATTACHMENT, GL30.GL_RENDERBUFFER, stencil)
@@ -118,6 +111,9 @@ internal object ScopeApertureMask {
             GL11.glDisable(GL11.GL_ALPHA_TEST)
             GL11.glDisable(GL11.GL_CULL_FACE)
             GL11.glDisable(GL11.GL_LIGHTING)
+            GL11.glDisable(GL11.GL_DITHER)
+            GL11.glDisable(GL11.GL_COLOR_LOGIC_OP)
+            GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
             for (unit in 0 until GL11.glGetInteger(GL13.GL_MAX_TEXTURE_UNITS)) {
                 GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit)
                 GL11.glDisable(GL11.GL_TEXTURE_2D)
@@ -126,28 +122,22 @@ internal object ScopeApertureMask {
             GL11.glDisable(GL11.GL_FOG)
             GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL)
             GL11.glEnable(GL11.GL_STENCIL_TEST)
-            // Ocular ids are 1..N; the visible eye-box intersection inverted these to 254.. .
-            GL11.glStencilFunc(GL11.GL_NOTEQUAL, 0, 0x80)
             GL11.glStencilMask(0)
             GL11.glStencilOp(GL11.GL_KEEP, GL11.GL_KEEP, GL11.GL_KEEP)
             GL20.glUseProgram(0)
             GL11.glMatrixMode(GL11.GL_PROJECTION); GL11.glPushMatrix(); projection = true
             GL11.glLoadIdentity(); GL11.glOrtho(-1.0, 1.0, -1.0, 1.0, -1.0, 1.0)
             GL11.glMatrixMode(GL11.GL_MODELVIEW); GL11.glPushMatrix(); modelview = true
-            GL11.glLoadIdentity(); GL11.glColor4f(1f, 1f, 1f, 1f)
-            GL11.glBegin(GL11.GL_QUADS)
-            GL11.glVertex2f(-1f, -1f); GL11.glVertex2f(1f, -1f)
-            GL11.glVertex2f(1f, 1f); GL11.glVertex2f(-1f, 1f)
-            GL11.glEnd()
-            // Full ocular silhouette: original ID and its eye-box-inverted complement.
-            // Zero is exterior; the visible high-bit mask above remains coverage-only.
-            GL11.glDrawBuffer(GL30.GL_COLOR_ATTACHMENT1)
-            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT)
-            GL11.glStencilFunc(GL11.GL_NOTEQUAL, 0, 0xFF)
-            GL11.glBegin(GL11.GL_QUADS)
-            GL11.glVertex2f(-1f, -1f); GL11.glVertex2f(1f, -1f)
-            GL11.glVertex2f(1f, 1f); GL11.glVertex2f(-1f, 1f)
-            GL11.glEnd()
+            GL11.glLoadIdentity()
+            for (id in ocularIds) {
+                val encoded = id / 255f
+                GL11.glColor4f(encoded, encoded, 0f, 1f)
+                // The fan inverts the stencil ID only where the eye box opens.
+                GL11.glColorMask(true, true, false, false)
+                drawStencilId(id xor 0xFF)
+                GL11.glColorMask(false, true, false, false)
+                drawStencilId(id)
+            }
             valid = checkErrors("mask-draw")
         } finally {
             if (modelview) { GL11.glMatrixMode(GL11.GL_MODELVIEW); GL11.glPopMatrix() }
@@ -158,6 +148,17 @@ internal object ScopeApertureMask {
             GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, oldRenderbuffer)
             GL20.glUseProgram(oldProgram)
             GL11.glPopAttrib()
+            if (oldSrgb) GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB) else GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
         }
+    }
+
+    private fun drawStencilId(id: Int) {
+        GL11.glStencilFunc(GL11.GL_EQUAL, id, 0xFF)
+        GL11.glBegin(GL11.GL_QUADS)
+        GL11.glVertex2f(-1f, -1f)
+        GL11.glVertex2f(1f, -1f)
+        GL11.glVertex2f(1f, 1f)
+        GL11.glVertex2f(-1f, 1f)
+        GL11.glEnd()
     }
 }

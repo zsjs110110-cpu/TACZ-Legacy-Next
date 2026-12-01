@@ -30,13 +30,9 @@ import org.lwjgl.opengl.GLContext
  * 上游机制：capture（渲染瞄具时记录目镜几何与配置）→ 帧末把主帧颜色 blit 进独立 FBO，
  * 再用 scope_lens.fsh（畸变/色差/边缘柔化/暗角/染色/夜视/热成像）把效果写回主帧。
  *
- * 1.12.2 等价与降级（差异登记 UPSTREAM-DIFF §9）：
- * - 无 stencil blit：镜筒遮罩仍由既有 stencil 机制负责；镜头效果用圆形 TRIANGLE_FAN
- *   （SDF 恒为上游 ContourReady==0 的椭圆兜底路径——圆），圆心/半径与遮罩圆盘同源
- *   （BedrockAttachmentModel.renderOcularAndDivision 的 fan 参数）。
- * - 主帧快照用 glCopyTexSubImage2D（GL1.1），无 FBO 切换与反馈环。
- * - GLSL 120 降级：texture2D/gl_FragColor；JFA contour 不移植（上游精确边缘距离场
- *   本侧用椭圆 SDF 近似）。
+ * - Same-frame stencil IDs clip each lens to its own opening. Its full ocular silhouette
+ *   supplies the contour, with an elliptical falloff when contour generation is unavailable.
+ * - 主帧颜色用 glCopyTexSubImage2D 保存，再逐镜片从同一张快照采样。
  * - 热成像使用同帧主世界深度测试实体 AABB，缺少兼容世界深度时回退场景亮度伪彩。
  * - 分划保持既有路径（与场景一起被镜头效果采样畸变；上游分划延后重放不畸变）。
  */
@@ -50,29 +46,15 @@ public object LegacyScopeLensRenderer {
     /** 当前正在渲染的瞄具的镜片配置（AttachmentRender 入口设置）。 */
     private var lensConfig: ScopeLensConfig? = null
 
-    /** 本帧是否捕获到目镜圆盘（遮罩 fan 循环处记录）。 */
-    private var hasCapture: Boolean = false
-
-    /**
-     * 捕获时刻的镜片配置快照。审计 §20：endAttachmentRender 在瞄具渲染 finally 里清 lensConfig，
-     * 而 pass 在帧末 RenderWorldLast 才消费——读活变量必为 null。配置必须随捕获一起存下。
-     */
+    // AttachmentRender clears the live configuration before the overlay draws.
     private var capturedConfig: ScopeLensConfig? = null
 
-    /** 目镜圆盘中心与半径（854x480 基准画布像素，与遮罩圆盘同一坐标系）。A05b：多目镜列表。 */
-    internal data class CapturedOcular(val canvasX: Float, val canvasY: Float, val canvasRadius: Float)
-
-    /**
-     * 本帧全部目镜捕获（上游 ScopeLensRenderer.LENSES 列表语义：每目镜独立 center/radius，
-     * 渲染时逐目镜各画各的镜头效果；上游 1.2.0 双目镜瞄具 scope_amg_10/hamr/mk5hd/
-     * standard_8x/vudu = ocular_scope_N + ocular_sight_N 各自独立）。
-     */
-    private val capturedOculars = java.util.ArrayList<CapturedOcular>()
-
-    /** 最后一次捕获的目镜（诊断探针兼容读；空列表时无意义）。 */
-    private var capturedCenterX: Float = 0f
-    private var capturedCenterY: Float = 0f
-    private var capturedRadius: Float = 0f
+    /** Top-down bounds in the legacy 854 x 480 canvas and the matching stencil ID. */
+    internal data class CapturedOcular(
+        val stencilId: Int, val left: Float, val top: Float, val right: Float, val bottom: Float,
+        val exactBounds: Boolean,
+    )
+    private val capturedOculars = ArrayList<CapturedOcular>()
 
     private var snapshotTexture: Int = 0
     private var snapshotWidth: Int = 0
@@ -82,9 +64,6 @@ public object LegacyScopeLensRenderer {
 
     /** 已经注册过 Forge 事件总线（进程一次）。 */
     private var registered: Boolean = false
-
-    /** capture 有意义的门槛（与遮罩 fan 的 continue 条件对齐）。 */
-    private const val MIN_CAPTURE_RADIUS = 0.01f
 
     // ---------------------------------------------------------------------
     // capture / begin / end（AttachmentRender 与 BedrockAttachmentModel 调用）
@@ -111,23 +90,20 @@ public object LegacyScopeLensRenderer {
         lensConfig = null
     }
 
-    /**
-     * 目镜圆盘记录（BedrockAttachmentModel.renderOcularAndDivision 的 fan 循环调用；
-     * 参数与遮罩圆盘相同：854x480 基准画布像素）。A05b：多目镜逐条累积（config 取首个非 null——
-     * 上游同瞄具附件的所有目镜共享同一份 ScopeLensConfig）。
-     */
     @JvmStatic
-    public fun captureOcular(centerX: Float, centerY: Float, radius: Float) {
+    public fun beginOcularCapture() {
+        ScopeApertureMask.beginFrame()
+        capturedConfig = null
+        capturedOculars.clear()
+    }
+
+    @JvmStatic
+    public fun captureOcular(stencilId: Int, left: Float, top: Float, right: Float, bottom: Float, exactBounds: Boolean) {
         val config = lensConfig ?: return
-        if (!centerX.isFinite() || !centerY.isFinite() || !radius.isFinite() || radius <= MIN_CAPTURE_RADIUS) {
-            return
-        }
-        hasCapture = true
+        if (stencilId !in 1..127 || !left.isFinite() || !top.isFinite() || !right.isFinite() ||
+            !bottom.isFinite() || right <= left || bottom <= top) return
         if (capturedConfig == null) capturedConfig = config
-        capturedOculars.add(CapturedOcular(centerX, centerY, radius))
-        capturedCenterX = centerX
-        capturedCenterY = centerY
-        capturedRadius = radius
+        capturedOculars.add(CapturedOcular(stencilId, left, top, right, bottom, exactBounds))
     }
 
     /** 测试访问器：本帧目镜捕获列表（快照副本；纯 JVM 安全）。 */
@@ -136,22 +112,14 @@ public object LegacyScopeLensRenderer {
 
     /** 测试访问器：本帧是否有任何捕获。 */
     @JvmStatic
-    internal fun debugHasCapture(): Boolean = hasCapture
+    internal fun debugHasCapture(): Boolean = capturedOculars.isNotEmpty()
 
     /** 每帧世界渲染前清空上帧捕获。 */
     @JvmStatic
     public fun beginFrame() {
-        ScopeApertureMask.beginFrame()
+        beginOcularCapture()
         ScopeApertureDistance.beginFrame()
         ScopeThermalMask.beginFrame()
-        ocularBoundsCount = 0
-        singleOcularModel = true
-        boundsMinX = Float.POSITIVE_INFINITY; boundsMinY = Float.POSITIVE_INFINITY
-        boundsMaxX = Float.NEGATIVE_INFINITY; boundsMaxY = Float.NEGATIVE_INFINITY
-        hasCapture = false
-        capturedConfig = null
-        capturedRadius = 0f
-        capturedOculars.clear()
     }
 
     /** 事件注册（ClientProxy 客户端 setup 调一次）。 */
@@ -206,7 +174,7 @@ public object LegacyScopeLensRenderer {
                 return
             }
             val config = capturedConfig
-            if (!hasCapture || config == null || capturedOculars.isEmpty()) {
+            if (config == null || capturedOculars.isEmpty()) {
                 return
             }
             if (!GLContext.getCapabilities().OpenGL20 || shaderFailed) {
@@ -260,12 +228,13 @@ public object LegacyScopeLensRenderer {
 
     @JvmStatic
     public fun captureStencilAperture() {
-        if (lensPassEnabled() && hasCapture) {
+        if (lensPassEnabled() && capturedOculars.isNotEmpty()) {
+            val ocularIds = capturedOculars.map { it.stencilId }
             val mc = Minecraft.getMinecraft()
             val faultFile = System.getProperty("tacz.scopeMaskFaultFile")?.let { java.io.File(it) }
             val testState = java.lang.Boolean.getBoolean("tacz.scopeMaskTest") && faultFile?.isFile == true && faultFile.readText().trim() == "state"
             if (!testState) {
-                ScopeApertureMask.capture(mc.displayWidth, mc.displayHeight)
+                ScopeApertureMask.capture(mc.displayWidth, mc.displayHeight, ocularIds)
             } else {
                 GL11.glPushAttrib(GL11.GL_ALL_ATTRIB_BITS)
                 try {
@@ -275,7 +244,7 @@ public object LegacyScopeLensRenderer {
                     GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_LINE)
                     GL13.glActiveTexture(GL13.GL_TEXTURE2)
                     val before = maskStateSignature()
-                    ScopeApertureMask.capture(mc.displayWidth, mc.displayHeight)
+                    ScopeApertureMask.capture(mc.displayWidth, mc.displayHeight, ocularIds)
                     val after = maskStateSignature()
                     if (!reportedStateProbe) {
                         reportedStateProbe = true
@@ -300,24 +269,6 @@ public object LegacyScopeLensRenderer {
         }
         values.add(if (GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)) 1 else 0)
         return values.joinToString(",")
-    }
-
-    private var boundsMinX = Float.POSITIVE_INFINITY
-    private var boundsMinY = Float.POSITIVE_INFINITY
-    private var boundsMaxX = Float.NEGATIVE_INFINITY
-    private var boundsMaxY = Float.NEGATIVE_INFINITY
-    private var ocularBoundsCount = 0
-    private var singleOcularModel = true
-    @JvmStatic
-    public fun captureOcularModelCount(count: Int) {
-        singleOcularModel = singleOcularModel && count == 1
-    }
-    @JvmStatic
-    public fun captureOcularBounds(x0: Float, y0: Float, x1: Float, y1: Float) {
-        ocularBoundsCount++
-        if (!x0.isFinite() || !y0.isFinite() || !x1.isFinite() || !y1.isFinite() || x1 <= x0 || y1 <= y0) return
-        boundsMinX = minOf(boundsMinX, x0); boundsMinY = minOf(boundsMinY, y0)
-        boundsMaxX = maxOf(boundsMaxX, x1); boundsMaxY = maxOf(boundsMaxY, y1)
     }
 
     private var reportedShaderActiveOnce = false
@@ -346,30 +297,6 @@ public object LegacyScopeLensRenderer {
         }
         if (GL11.glGetError() != GL11.GL_NO_ERROR || (program == 0 && !compileProgram())) return
 
-        run {
-            // A union is not a valid optical contour for multiple oculars: contour stays
-            // single-ocular only (ContourReady=0 → shader 椭圆 SDF 兜底 = 上游 ContourReady==0
-            // 的兜底路径)。A05b：多目镜时不再 fail-closed 整个 pass，跳过 contour 继续渲染。
-            if (!singleOcularModel || ocularBoundsCount != 1 || !ScopeApertureMask.matches(width, height) || !boundsMinX.isFinite()) {
-                ScopeApertureDistance.beginFrame()
-                return@run
-            }
-            val x = (kotlin.math.floor(boundsMinX * width / 854.0).toInt() - 2).coerceIn(0, width)
-            val y = (kotlin.math.floor((480f - boundsMaxY) * height / 480.0).toInt() - 2).coerceIn(0, height)
-            val right = (kotlin.math.ceil(boundsMaxX * width / 854.0).toInt() + 2).coerceIn(0, width)
-            val top = (kotlin.math.ceil((480f - boundsMinY) * height / 480.0).toInt() + 2).coerceIn(0, height)
-            ScopeApertureDistance.generate(ScopeApertureMask.fullTexture, width, height, x, y, right-x, top-y)
-            if (!ScopeApertureDistance.valid) {
-                // 单目镜 contour 生成失败也降级 SDF（上游 ContourReady==0 兜底），不弃渲染。
-                ScopeApertureDistance.beginFrame()
-                return@run
-            }
-        }
-        // A05b：逐目镜渲染（上游 for (Lens lens : LENSES) 语义）。copy 只做一次（同帧同源），
-        // 每目镜独立 setupUniforms（自己的 center/radius）+ 全屏 quad——shader 内
-        // distanceToEdge/discard 只在该目镜圆内写效果，其他目镜区域 discard 留给各自 pass；
-        // 镜筒区（ApertureMask 黑）discard 留给既有 stencil 遮罩。
-        val oculars = java.util.ArrayList<CapturedOcular>(capturedOculars)
         val oldProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM)
         val oldActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE)
         val oldMatrixMode = GL11.glGetInteger(GL11.GL_MATRIX_MODE)
@@ -391,10 +318,9 @@ public object LegacyScopeLensRenderer {
         val oldTextureEnabled = GL11.glIsEnabled(GL11.GL_TEXTURE_2D)
         GL13.glActiveTexture(GL13.GL_TEXTURE1)
         val oldMaskTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, if (ScopeApertureMask.valid) ScopeApertureMask.texture else 0)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, ScopeApertureMask.texture)
         GL13.glActiveTexture(GL13.GL_TEXTURE2)
         val oldDistanceTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
-        GL11.glBindTexture(GL11.GL_TEXTURE_2D, if (ScopeApertureDistance.valid) ScopeApertureDistance.texture else 0)
         GL13.glActiveTexture(GL13.GL_TEXTURE3)
         val oldThermalTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
         val thermalReady = config.visionMode.isThermal && ScopeThermalMask.matches(width, height)
@@ -443,11 +369,12 @@ public object LegacyScopeLensRenderer {
             GlStateManager.loadIdentity()
             GlStateManager.translate(0f, 0f, -2000f)
             GL20.glUseProgram(program)
-            for (ocular in oculars) {
-                val screenCx = ocular.canvasX * width / 854f
-                val screenCy = ocular.canvasY * height / 480f
-                val radiusPx = ocular.canvasRadius * height / 480f
-                setupUniforms(config, width, height, screenCx, screenCy, radiusPx, thermalReady)
+            for (ocular in capturedOculars) {
+                prepareOcularContour(ocular, width, height)
+                GL13.glActiveTexture(GL13.GL_TEXTURE2)
+                GL11.glBindTexture(GL11.GL_TEXTURE_2D, ScopeApertureDistance.texture)
+                GL13.glActiveTexture(GL13.GL_TEXTURE0)
+                setupUniforms(config, width, height, ocular, thermalReady)
                 drawLensFan(width, height)
             }
         } finally {
@@ -484,7 +411,20 @@ public object LegacyScopeLensRenderer {
             if (oldBlend) GlStateManager.enableBlend() else GlStateManager.disableBlend()
         }
     }
-    private fun setupUniforms(config: ScopeLensConfig, width: Int, height: Int, cx: Float, cy: Float, radiusPx: Float, thermalReady: Boolean) {
+    private fun prepareOcularContour(ocular: CapturedOcular, width: Int, height: Int) {
+        if (!ocular.exactBounds) {
+            ScopeApertureDistance.beginFrame()
+            return
+        }
+        val left = (kotlin.math.floor(ocular.left * width / 854.0).toInt() - 2).coerceIn(0, width)
+        val bottom = (kotlin.math.floor((480f - ocular.bottom) * height / 480.0).toInt() - 2).coerceIn(0, height)
+        val right = (kotlin.math.ceil(ocular.right * width / 854.0).toInt() + 2).coerceIn(0, width)
+        val top = (kotlin.math.ceil((480f - ocular.top) * height / 480.0).toInt() + 2).coerceIn(0, height)
+        ScopeApertureDistance.generate(ScopeApertureMask.texture, ocular.stencilId,
+            width, height, left, bottom, right - left, top - bottom)
+    }
+
+    private fun setupUniforms(config: ScopeLensConfig, width: Int, height: Int, ocular: CapturedOcular, thermalReady: Boolean) {
         val u = { name: String -> GL20.glGetUniformLocation(program, name) }
         GL20.glUniform2f(u("ScreenSize"), width.toFloat(), height.toFloat())
         // v19：显式绑定 Screen sampler 到单元 0（GLSL 默认值 0 但部分驱动未定义）——
@@ -500,18 +440,10 @@ public object LegacyScopeLensRenderer {
             GL20.glUniform4f(u("ContourRect"), ScopeApertureDistance.rectX.toFloat(), ScopeApertureDistance.rectY.toFloat(), ScopeApertureDistance.rectWidth.toFloat(), ScopeApertureDistance.rectHeight.toFloat())
             GL20.glUniform2f(u("ContourSize"), ScopeApertureDistance.mapWidth.toFloat(), ScopeApertureDistance.mapHeight.toFloat())
         }
-        GL20.glUniform1i(u("HasApertureMask"), if (ScopeApertureMask.valid) 1 else 0)
-        // OPT-Y：统一 bottom-up 坐标契约——shader 消费端 gl_FragCoord.y 原点在左下（bottom-up），
-        // 而传入的 cy 是 top-down 屏幕像素（0=顶部）；此前直接 cy/height 传入导致 LensCenter
-        // 纵向镜像错位（偏离屏幕中心时误差=2*偏移量），distanceToEdge/edge 在镜内区域被误判为镜外，
-        // color*(1-edge) 逐像素乘暗甚至乘零（镜外黑斑根因之一）。转换后传入，shader 不动。
-        GL20.glUniform2f(u("LensCenter"), cx / width, (height - cy) / height)
-        // 椭圆半径归一：x 按宽、y 按高（圆在像素上对称；uv 空间随宽高比呈椭圆）
-        GL20.glUniform2f(u("LensRadius"), radiusPx / width, radiusPx / height)
-        if (ScopeApertureDistance.valid) {
-            GL20.glUniform2f(u("LensCenter"), (boundsMinX + boundsMaxX) / 1708f, 1f - (boundsMinY + boundsMaxY) / 960f)
-            GL20.glUniform2f(u("LensRadius"), (boundsMaxX - boundsMinX) / 1708f, (boundsMaxY - boundsMinY) / 960f)
-        }
+        GL20.glUniform1f(u("OcularId"), ocular.stencilId.toFloat())
+        // Convert the capture's top-down Y to framebuffer UV coordinates.
+        GL20.glUniform2f(u("LensCenter"), (ocular.left + ocular.right) / 1708f, 1f - (ocular.top + ocular.bottom) / 960f)
+        GL20.glUniform2f(u("LensRadius"), (ocular.right - ocular.left) / 1708f, (ocular.bottom - ocular.top) / 960f)
         GL20.glUniform1f(u("Distortion"), config.distortion)
         GL20.glUniform1f(u("Aberration"), config.aberration)
         GL20.glUniform1f(u("EdgeWidth"), config.edgeWidth)
@@ -606,7 +538,7 @@ public object LegacyScopeLensRenderer {
         uniform int ContourReady;
         uniform vec4 ContourRect;
         uniform vec2 ContourSize;
-        uniform int HasApertureMask;
+        uniform float OcularId;
         uniform vec2 ScreenSize;
         uniform vec2 LensCenter;
         uniform vec2 LensRadius;
@@ -666,14 +598,11 @@ public object LegacyScopeLensRenderer {
         void main() {
             vec2 uv = gl_FragCoord.xy / ScreenSize;
             vec2 relative = uv - LensCenter;
-            if (HasApertureMask != 0 && texture2D(ApertureMask, uv).r < 0.5) discard;
+            float visibleId = floor(texture2D(ApertureMask, uv).r * 255.0 + 0.5);
+            if (visibleId != OcularId) discard;
 
-            // Lens effects never own pixels outside the aperture. Existing ocular/stencil geometry
-            // owns legitimate tube occlusion; a full-screen black fallback creates ADS transition spots.
+            // Only stencil ownership clips coverage. The ellipse is a falloff fallback.
             float lensDistance = distanceToEdge(uv);
-            if (ContourReady == 0 && lensDistance <= 0.0) {
-                discard;
-            }
 
             float ramp = 0.0;
             if (EdgeWidth > 0.0) {
