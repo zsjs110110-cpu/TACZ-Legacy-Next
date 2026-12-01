@@ -13,6 +13,7 @@ import com.tacz.legacy.client.model.functional.BeamRenderer;
 import com.tacz.legacy.client.model.functional.RangefinderImpactPredictionRender;
 import com.tacz.legacy.client.model.functional.ScopeGunDepthMask;
 import com.tacz.legacy.client.model.functional.TextShowRender;
+import com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer;
 import com.tacz.legacy.client.util.RenderHelper;
 import com.tacz.legacy.client.resource.pojo.display.gun.TextShow;
 import com.tacz.legacy.client.resource.pojo.model.BedrockModelPOJO;
@@ -1326,8 +1327,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
     }
 
     private void renderOcularAndDivision(boolean selective) {
-        // Count all stencil contributors before selective/fan filtering.
-        com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularModelCount(ocularNodePaths.size());
+        LegacyScopeLensRenderer.beginOcularCapture();
         if (ocularNodePaths.isEmpty()) {
             return;
         }
@@ -1365,34 +1365,21 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             if (!(radius > 0.01f)) {
                 continue;
             }
-            // OPT-GEOM v16：中心/半径=投影 fan 圆盘实际顶点（节点局部 (centerX±radius, centerY, -90)
-            // 与 renderOcular buffer.pos 同坐标系同 scale 同深度）→ 屏幕→画布。
-            // v15 错误算法（translate(radius,0,0) 裸投影）在近相机距下透视 scale 爆炸 95117。
             float[] bounds = projectOcularBounds(ocularNodePaths.get(i));
             if (bounds != null) {
-                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularBounds(bounds[0], bounds[1], bounds[2], bounds[3]);
+                LegacyScopeLensRenderer.captureOcular(i + 1, bounds[0], bounds[1], bounds[2], bounds[3], true);
             } else {
-                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcularBounds(Float.NaN, Float.NaN, Float.NaN, Float.NaN);
-            }
-            // The fan below uses the CURRENT matrix, not an additional ocular-node transform.
-            float[] canvasCenter = projectPathPoint(java.util.Collections.emptyList(), centerX, centerY, -90.0f);
-            float[] canvasEdge = projectPathPoint(java.util.Collections.emptyList(), centerX + radius, centerY, -90.0f);
-            if (canvasCenter != null && canvasEdge != null) {
-                float dx = canvasEdge[0] - canvasCenter[0];
-                float dy = canvasEdge[1] - canvasCenter[1];
-                float canvasRadius = (float) Math.hypot(dx, dy);
-                // OPT-GEOM v20（V06/§73.4-① 修复，对齐上游 Lens 半径语义）：SDF 半径取
-                // "镜片开口（ocular 立方体）的投影半径"，不再取超尺寸 fan 圆盘的投影——
-                // fan 圆盘为模板覆盖而放大（resolveEyeBoxRadius 的 legacy×4 clamp），
-                // 其投影远超镜孔（实测 amg_10 3775 vs 基准 393），contour 缺席路径下
-                // distanceToEdge 恒≈1 → distortion/aberration/vignette 全部失效。
-                // fan 投影半径保留为上界兜底（投影失败/异常配置时回退旧行为）。
-                float cubeRadiusCanvas = projectOcularRadiusPx(ocularNodePaths.get(i)) * (480.0f / readViewportHeight());
-                float lensRadiusCanvas = cubeRadiusCanvas > 0.5f
-                        ? Math.min(cubeRadiusCanvas, canvasRadius)
-                        : canvasRadius;
-                com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureOcular(
-                        canvasCenter[0], canvasCenter[1], lensRadiusCanvas);
+                // A moving lens can cross the camera plane. The stencil still clips it exactly.
+                float[] center = projectPathPoint(java.util.Collections.emptyList(), centerX, centerY, -90.0f);
+                float[] edge = projectPathPoint(java.util.Collections.emptyList(), centerX + radius, centerY, -90.0f);
+                if (center != null && edge != null) {
+                    float radiusX = edge[0] - center[0];
+                    float radiusY = edge[1] - center[1];
+                    float canvasRadius = (float) Math.hypot(radiusX * 480f / 854f, radiusY);
+                    float canvasRadiusX = canvasRadius * 854f / 480f;
+                    LegacyScopeLensRenderer.captureOcular(i + 1, center[0] - canvasRadiusX, center[1] - canvasRadius,
+                            center[0] + canvasRadiusX, center[1] + canvasRadius, false);
+                }
             }
             buffer.begin(GL11.GL_TRIANGLE_FAN, DefaultVertexFormats.POSITION_TEX_NORMAL);
             buffer.pos(centerX, centerY, -90.0D).tex(0.5D, 0.5D).normal(0.0F, 0.0F, -1.0F).endVertex();
@@ -1406,7 +1393,7 @@ public class BedrockAttachmentModel extends BedrockAnimatedModel {
             tessellator.draw();
             if (opaqueMask != null) completedFans++;
         }
-        com.tacz.legacy.client.renderer.scope.LegacyScopeLensRenderer.captureStencilAperture();
+        LegacyScopeLensRenderer.captureStencilAperture();
         } finally {
             GlStateManager.setActiveTexture(activeBeforeDisc);
             GlStateManager.bindTexture(texBeforeDisc);
