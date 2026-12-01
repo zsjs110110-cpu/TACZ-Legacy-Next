@@ -27,6 +27,13 @@ import org.joml.Vector3f
  */
 internal object LegacyPositioningMath {
 
+    /** Place the authored grip at the origin of Minecraft's held-item transform. */
+    fun buildHeldItemMatrix(nodePath: List<BedrockPart>, scale: Vector3f?): Matrix4f? {
+        val inverseGrip = runtimeChainMatrix(nodePath).invert()
+        if (!inverseGrip.isFinite) return null
+        return if (scale == null) inverseGrip else Matrix4f().scaling(scale).mul(inverseGrip)
+    }
+
     /**
      * 构造定位节点变换矩阵 P。
      *
@@ -106,7 +113,7 @@ internal object LegacyPositioningMath {
 
     /**
      * 渲染期 M_full（root→anchor 运行时链，leaf 展开态）：与 [BedrockPart.translateAndRotateAndScale]
-     * 同序构造（offset → bind 平移 → Rz·Ry·Rx → 动画四元数）。测试用于复现渲染链。
+     * 同序构造（offset → bind 平移 → Rz·Ry·Rx → 动画四元数 → 缩放）。
      */
     fun runtimeChainMatrix(nodePath: List<BedrockPart>): Matrix4f {
         val matrix = Matrix4f()
@@ -126,6 +133,7 @@ internal object LegacyPositioningMath {
             if (quaternion.x != 0f || quaternion.y != 0f || quaternion.z != 0f || quaternion.w != 1f) {
                 matrix.mul(Matrix4f().rotation(Quaternionf(quaternion)))
             }
+            matrix.scale(part.xScale, part.yScale, part.zScale)
         }
         return matrix
     }

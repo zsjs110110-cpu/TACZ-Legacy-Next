@@ -221,13 +221,26 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
             GlStateManager.scale(mountScale, mountScale, mountScale)
             GlStateManager.translate(-0.5f, -0.5f, -0.5f)
         }
-        GlStateManager.translate(0.5f, 2.0f, 0.5f)
-        GlStateManager.scale(-1f, -1f, 1f)
-
-        if (runtimeModel is BedrockGunModel) {
-            applyPositioningTransform(transformType, scale, runtimeModel)
+        val heldMatrix = if (transformType == ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND) {
+            runtimeModel?.thirdPersonHandOriginPath?.takeIf { it.isNotEmpty() }?.let {
+                LegacyPositioningMath.buildHeldItemMatrix(it, scale?.thirdPerson)
+            }
+        } else {
+            null
         }
-        applyScaleTransform(transformType, scale)
+        if (heldMatrix != null) {
+            // Undo RenderItem's centering. LayerHeldItem has already put us at the grip.
+            GlStateManager.translate(0.5f, 0.5f, 0.5f)
+            GlStateManager.scale(-1f, -1f, 1f)
+            multiplyPositioningMatrix(heldMatrix)
+        } else {
+            GlStateManager.translate(0.5f, 2.0f, 0.5f)
+            GlStateManager.scale(-1f, -1f, 1f)
+            if (runtimeModel != null) {
+                applyPositioningTransform(transformType, scale, runtimeModel)
+            }
+            applyScaleTransform(transformType, scale)
+        }
 
         GlStateManager.enableLighting()
         GlStateManager.enableRescaleNormal()
@@ -336,10 +349,7 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
     }
 
     /**
-     * Walks the gun model's own positioning node (fixed/ground/thirdperson_hand)
-     * backwards from leaf to root, applying an approximate inverse of each bone's
-     * transform so that the node's local origin lands at the current origin
-     * (i.e. "the hand"/"the display stand hook"/etc).
+     * Applies the positioning node for the ground and fixed presentation paths.
      */
     private fun applyPositioningTransform(
         transformType: ItemCameraTransforms.TransformType,
@@ -352,9 +362,6 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
                 applyPositioningNodeTransform(model.fixedOriginPath, vectorScale)
             ItemCameraTransforms.TransformType.GROUND ->
                 applyPositioningNodeTransform(model.groundOriginPath, vectorScale)
-            ItemCameraTransforms.TransformType.THIRD_PERSON_RIGHT_HAND,
-            ItemCameraTransforms.TransformType.THIRD_PERSON_LEFT_HAND ->
-                applyPositioningNodeTransform(model.thirdPersonHandOriginPath, vectorScale)
             else -> Unit
         }
     }
@@ -397,8 +404,10 @@ internal object TACZGunItemRenderer : TileEntityItemStackRenderer() {
         // A04：上游 SbmGunTransforms 语义对齐——anchor 定位到 bind 位置（不再消掉 bind 链），
         // 动画增量由 M_full⁻¹ 抵消（上游外部视角本就无动画）。
         // 完整推导与四象限 golden 见 LegacyPositioningMath 注释与单测。
-        val positioned = LegacyPositioningMath.buildPositioningMatrix(nodePath, scale)
+        multiplyPositioningMatrix(LegacyPositioningMath.buildPositioningMatrix(nodePath, scale))
+    }
 
+    private fun multiplyPositioningMatrix(positioned: Matrix4f) {
         POSITIONING_MATRIX_BUFFER.clear()
         positioned.get(POSITIONING_MATRIX_BUFFER)
         POSITIONING_MATRIX_BUFFER.rewind()
